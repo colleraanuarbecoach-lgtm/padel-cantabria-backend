@@ -1,36 +1,10 @@
-name: Sincronizar Federación Cántabra
+name: backend_sync
+description: Sincronizador de datos de la Federación Cántabra de Pádel.
+version: 1.0.0
 
-on:
-  schedule:
-    - cron: '*/15 * * * *'
-  workflow_dispatch:
+environment:
+  sdk: '>=3.0.0 <4.0.0'
 
-permissions:
-  contents: read
-
-jobs:
-  sync:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-
-    steps:
-      - name: Descargar repositorio
-        uses: actions/checkout@v4
-
-      - name: Configurar Dart
-        uses: dart-lang/setup-dart@v1
-
-      - name: Instalar dependencias
-        working-directory: backend_sync
-        run: dart pub get
-
-      - name: Analizar código
-        working-directory: backend_sync
-        run: dart analyze
-
-      - name: Sincronizar datos
-        working-directory: backend_sync
-        env:
-          PADEL_API_URL: ${{ secrets.PADEL_API_URL }}
-          SYNC_API_KEY: ${{ secrets.SYNC_API_KEY }}
-        run: dart run bin/sync.dart
+dependencies:
+  http: ^1.2.2
+  html: ^0.15.4
