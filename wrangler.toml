@@ -3,7 +3,7 @@ main = "src/index.js"
 compatibility_date = "2026-12-01"
 
 [[d1_databases]]
-binding = "DB"
+binding = "db"
 database_name = "padel-cantabria-db"
 database_id = "d70f4509-8d54-4f5d-8578-493447b0ac3f"
 migrations_dir = "migrations"
