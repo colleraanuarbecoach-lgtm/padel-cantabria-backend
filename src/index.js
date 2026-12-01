@@ -8,19 +8,13 @@ const cors = {
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: {
-      ...cors,
-      'content-type': 'application/json; charset=utf-8',
-      'cache-control': 'no-store',
-      ...extraHeaders,
-    },
+    headers: { ...cors, 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...extraHeaders },
   });
 }
 
 function isAuthorized(request, env) {
   const header = request.headers.get('authorization') || '';
-  return Boolean(env.SYNC_API_KEY) &&
-    header === `Bearer ${env.SYNC_API_KEY}`;
+  return Boolean(env.SYNC_API_KEY) && header === `Bearer ${env.SYNC_API_KEY}`;
 }
 
 function validTimestamp(value) {
@@ -39,25 +33,17 @@ export default {
     try {
       if (url.pathname === '/health' && request.method === 'GET') {
         const row = await env.db.prepare('SELECT COUNT(*) AS total FROM current_data').first();
-        return json({
-          ok: true,
-          service: 'padel-cantabria-api',
-          version: env.API_VERSION || 'v1',
-          records: row?.total ?? 0,
-        });
+        const competitions = await env.db.prepare('SELECT COUNT(*) AS total FROM competitions').first();
+        return json({ ok: true, service: 'padel-cantabria-api', version: env.API_VERSION || 'v1', records: row?.total ?? 0, competitions: competitions?.total ?? 0 });
       }
 
       if (url.pathname === '/api/v1/keys' && request.method === 'GET') {
-        const { results = [] } = await env.db.prepare(
-          'SELECT data_type, data_key, competition_id, source_updated_at, stored_at FROM current_data ORDER BY data_type, data_key',
-        ).all();
+        const { results = [] } = await env.db.prepare('SELECT data_type, data_key, competition_id, source_updated_at, stored_at FROM current_data ORDER BY data_type, data_key').all();
         return json({ data: results });
       }
 
       if (url.pathname === '/api/v1/competitions' && request.method === 'GET') {
-        const { results = [] } = await env.db.prepare(
-          'SELECT id, name, url, dates, competition_type, season, is_historical, updated_at FROM competitions ORDER BY season DESC, name',
-        ).all();
+        const { results = [] } = await env.db.prepare('SELECT id, name, url, dates, competition_type, season, is_historical, updated_at FROM competitions ORDER BY season DESC, name').all();
         return json({ data: results });
       }
 
@@ -65,10 +51,7 @@ export default {
       if (dataMatch && request.method === 'GET') {
         const dataKey = decodeURIComponent(dataMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
-        const row = await env.db.prepare(
-          `SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at
-           FROM current_data WHERE data_type = ? AND data_key = ?`,
-        ).bind(dataType, dataKey).first();
+        const row = await env.db.prepare(`SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM current_data WHERE data_type = ? AND data_key = ?`).bind(dataType, dataKey).first();
         if (!row) return json({ error: 'not_found', dataType, dataKey }, 404);
         return json({ ...row, payload: parsePayload(row.payload) });
       }
@@ -78,69 +61,40 @@ export default {
         const dataKey = decodeURIComponent(historyMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 50), 1), 200);
-        const { results = [] } = await env.db.prepare(
-          `SELECT id, data_type, data_key, competition_id, payload, source_updated_at, stored_at
-           FROM data_history WHERE data_type = ? AND data_key = ?
-           ORDER BY source_updated_at DESC, id DESC LIMIT ?`,
-        ).bind(dataType, dataKey, limit).all();
+        const { results = [] } = await env.db.prepare(`SELECT id, data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM data_history WHERE data_type = ? AND data_key = ? ORDER BY source_updated_at DESC, id DESC LIMIT ?`).bind(dataType, dataKey, limit).all();
         return json({ data: results.map(row => ({ ...row, payload: parsePayload(row.payload) })) });
+      }
+
+      if (url.pathname === '/internal/v1/competition' && request.method === 'POST') {
+        if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
+        let body;
+        try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
+        if (![body?.id, body?.name, body?.url].every(v => typeof v === 'string' && v.trim()) || !validTimestamp(body?.updatedAt)) {
+          return json({ error: 'required_fields', required: ['id', 'name', 'url', 'updatedAt'] }, 400);
+        }
+        await env.db.prepare(`INSERT INTO competitions (id, name, url, dates, competition_type, season, is_historical, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, dates=excluded.dates, competition_type=excluded.competition_type, season=excluded.season, is_historical=excluded.is_historical, updated_at=excluded.updated_at WHERE excluded.updated_at >= competitions.updated_at`).bind(
+          body.id.trim(), body.name.trim(), body.url.trim(), String(body.dates || ''), String(body.competitionType || 'senior'), String(body.season || ''), body.isHistorical ? 1 : 0, body.updatedAt,
+        ).run();
+        return json({ ok: true, stored: true, id: body.id });
       }
 
       if (url.pathname === '/internal/v1/data' && request.method === 'POST') {
         if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
         let body;
         try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
-
-        const dataType = typeof body?.dataType === 'string' && body.dataType.trim()
-          ? body.dataType.trim() : 'generic';
-        const dataKey = typeof body?.dataKey === 'string' ? body.dataKey.trim()
-          : typeof body?.key === 'string' ? body.key.trim() : '';
+        const dataType = typeof body?.dataType === 'string' && body.dataType.trim() ? body.dataType.trim() : 'generic';
+        const dataKey = typeof body?.dataKey === 'string' ? body.dataKey.trim() : typeof body?.key === 'string' ? body.key.trim() : '';
         const { payload, competitionId = null, sourceUpdatedAt } = body || {};
-        if (!dataKey || payload === undefined || !validTimestamp(sourceUpdatedAt)) {
-          return json({
-            error: 'required_fields',
-            required: ['dataKey (or key)', 'payload', 'sourceUpdatedAt'],
-            optional: ['dataType', 'competitionId'],
-          }, 400);
-        }
-
+        if (!dataKey || payload === undefined || !validTimestamp(sourceUpdatedAt)) return json({ error: 'required_fields', required: ['dataKey (or key)', 'payload', 'sourceUpdatedAt'] }, 400);
         const serialized = JSON.stringify(payload);
-        if (serialized.length > 900_000) return json({ error: 'payload_too_large' }, 413);
-        const previous = await env.db.prepare(
-          `SELECT payload, source_updated_at FROM current_data
-           WHERE data_type = ? AND data_key = ?`,
-        ).bind(dataType, dataKey).first();
-
-        if (previous && Date.parse(previous.source_updated_at) > Date.parse(sourceUpdatedAt)) {
-          return json({
-            ok: true,
-            ignored: true,
-            reason: 'older_version',
-            currentSourceUpdatedAt: previous.source_updated_at,
-          });
-        }
-        if (previous && previous.payload === serialized && previous.source_updated_at === sourceUpdatedAt) {
-          return json({ ok: true, unchanged: true, dataType, dataKey });
-        }
-
+        if (serialized.length > 900000) return json({ error: 'payload_too_large' }, 413);
+        const previous = await env.db.prepare('SELECT payload, source_updated_at FROM current_data WHERE data_type = ? AND data_key = ?').bind(dataType, dataKey).first();
+        if (previous && Date.parse(previous.source_updated_at) > Date.parse(sourceUpdatedAt)) return json({ ok: true, ignored: true, reason: 'older_version', currentSourceUpdatedAt: previous.source_updated_at });
+        if (previous && previous.payload === serialized && previous.source_updated_at === sourceUpdatedAt) return json({ ok: true, unchanged: true, dataType, dataKey });
         const now = new Date().toISOString();
         await env.db.batch([
-          env.db.prepare(
-            `INSERT INTO data_history
-             (data_type, data_key, competition_id, payload, source_updated_at, stored_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          ).bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
-          env.db.prepare(
-            `INSERT INTO current_data
-             (data_type, data_key, competition_id, payload, source_updated_at, stored_at)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON CONFLICT(data_type, data_key) DO UPDATE SET
-               competition_id = excluded.competition_id,
-               payload = excluded.payload,
-               source_updated_at = excluded.source_updated_at,
-               stored_at = excluded.stored_at
-             WHERE excluded.source_updated_at >= current_data.source_updated_at`,
-          ).bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
+          env.db.prepare('INSERT INTO data_history (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?)').bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
+          env.db.prepare(`INSERT INTO current_data (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(data_type, data_key) DO UPDATE SET competition_id=excluded.competition_id, payload=excluded.payload, source_updated_at=excluded.source_updated_at, stored_at=excluded.stored_at WHERE excluded.source_updated_at >= current_data.source_updated_at`).bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
         ]);
         return json({ ok: true, stored: true, dataType, dataKey, sourceUpdatedAt });
       }
@@ -149,19 +103,9 @@ export default {
         if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
         let body;
         try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
-        const startedAt = body?.startedAt;
-        const status = body?.status;
-        if (!validTimestamp(startedAt) || !['running', 'ok', 'partial', 'error'].includes(status)) {
-          return json({ error: 'invalid_sync_run', required: ['startedAt', 'status'] }, 400);
-        }
-        const result = await env.db.prepare(
-          `INSERT INTO sync_runs
-           (started_at, finished_at, status, records_read, records_created, records_updated, errors)
-           VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(
-          startedAt,
-          validTimestamp(body.finishedAt) ? body.finishedAt : null,
-          status,
+        if (!validTimestamp(body?.startedAt) || !['running', 'ok', 'partial', 'error'].includes(body?.status)) return json({ error: 'invalid_sync_run', required: ['startedAt', 'status'] }, 400);
+        const result = await env.db.prepare(`INSERT INTO sync_runs (started_at, finished_at, status, records_read, records_created, records_updated, errors) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(
+          body.startedAt, validTimestamp(body.finishedAt) ? body.finishedAt : null, body.status,
           Number.isInteger(body.recordsRead) ? body.recordsRead : 0,
           Number.isInteger(body.recordsCreated) ? body.recordsCreated : 0,
           Number.isInteger(body.recordsUpdated) ? body.recordsUpdated : 0,
@@ -169,7 +113,6 @@ export default {
         ).run();
         return json({ ok: true, id: result.meta?.last_row_id ?? null });
       }
-
       return json({ error: 'not_found' }, 404);
     } catch (error) {
       return json({ error: 'internal_error', message: String(error?.message || error) }, 500);
