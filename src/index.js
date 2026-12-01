@@ -37,7 +37,7 @@ export default {
 
     try {
       if (url.pathname === '/health' && request.method === 'GET') {
-        const row = await env.DB.prepare('SELECT COUNT(*) AS total FROM current_data').first();
+        const row = await env.db.prepare('SELECT COUNT(*) AS total FROM current_data').first();
         return json({
           ok: true,
           service: 'padel-cantabria-api',
@@ -47,14 +47,14 @@ export default {
       }
 
       if (url.pathname === '/api/v1/keys' && request.method === 'GET') {
-        const { results = [] } = await env.DB.prepare(
+        const { results = [] } = await env.db.prepare(
           'SELECT data_type, data_key, competition_id, source_updated_at, stored_at FROM current_data ORDER BY data_type, data_key',
         ).all();
         return json({ data: results });
       }
 
       if (url.pathname === '/api/v1/competitions' && request.method === 'GET') {
-        const { results = [] } = await env.DB.prepare(
+        const { results = [] } = await env.db.prepare(
           'SELECT id, name, url, dates, competition_type, season, is_historical, updated_at FROM competitions ORDER BY season DESC, name',
         ).all();
         return json({ data: results });
@@ -64,7 +64,7 @@ export default {
       if (dataMatch && request.method === 'GET') {
         const dataKey = decodeURIComponent(dataMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
-        const row = await env.DB.prepare(
+        const row = await env.db.prepare(
           `SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at
            FROM current_data WHERE data_type = ? AND data_key = ?`,
         ).bind(dataType, dataKey).first();
@@ -77,7 +77,7 @@ export default {
         const dataKey = decodeURIComponent(historyMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 50), 1), 200);
-        const { results = [] } = await env.DB.prepare(
+        const { results = [] } = await env.db.prepare(
           `SELECT id, data_type, data_key, competition_id, payload, source_updated_at, stored_at
            FROM data_history WHERE data_type = ? AND data_key = ?
            ORDER BY source_updated_at DESC, id DESC LIMIT ?`,
@@ -105,7 +105,7 @@ export default {
 
         const serialized = JSON.stringify(payload);
         if (serialized.length > 900_000) return json({ error: 'payload_too_large' }, 413);
-        const previous = await env.DB.prepare(
+        const previous = await env.db.prepare(
           `SELECT payload, source_updated_at FROM current_data
            WHERE data_type = ? AND data_key = ?`,
         ).bind(dataType, dataKey).first();
@@ -123,13 +123,13 @@ export default {
         }
 
         const now = new Date().toISOString();
-        await env.DB.batch([
-          env.DB.prepare(
+        await env.db.batch([
+          env.db.prepare(
             `INSERT INTO data_history
              (data_type, data_key, competition_id, payload, source_updated_at, stored_at)
              VALUES (?, ?, ?, ?, ?, ?)`,
           ).bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
-          env.DB.prepare(
+          env.db.prepare(
             `INSERT INTO current_data
              (data_type, data_key, competition_id, payload, source_updated_at, stored_at)
              VALUES (?, ?, ?, ?, ?, ?)
@@ -153,7 +153,7 @@ export default {
         if (!validTimestamp(startedAt) || !['running', 'ok', 'partial', 'error'].includes(status)) {
           return json({ error: 'invalid_sync_run', required: ['startedAt', 'status'] }, 400);
         }
-        const result = await env.DB.prepare(
+        const result = await env.db.prepare(
           `INSERT INTO sync_runs
            (started_at, finished_at, status, records_read, records_created, records_updated, errors)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
