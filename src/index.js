@@ -19,7 +19,8 @@ function json(data, status = 200, extraHeaders = {}) {
 
 function isAuthorized(request, env) {
   const header = request.headers.get('authorization') || '';
-  return Boolean(env.INGEST_TOKEN) && header === `Bearer ${env.INGEST_TOKEN}`;
+  return Boolean(env.SYNC_API_KEY) &&
+    header === `Bearer ${env.SYNC_API_KEY}`;
 }
 
 function validTimestamp(value) {
