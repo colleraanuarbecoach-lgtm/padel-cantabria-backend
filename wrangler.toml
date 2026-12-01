@@ -1,0 +1,11 @@
+name = "padel-cantabria-api"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "padel-cantabria"
+database_id = "REEMPLAZAR_CON_DATABASE_ID"
+
+[vars]
+API_VERSION = "v1"
