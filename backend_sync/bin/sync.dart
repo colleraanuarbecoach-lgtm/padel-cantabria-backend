@@ -105,7 +105,7 @@ Future<void> main() async {
 
   try {
     // Rankings completos masculino y femenino en paralelo.
-    // El limitador global del servicio mantiene como máximo 3 peticiones HTTP
+    // El limitador global del servicio mantiene como máximo 9 peticiones HTTP
     // simultáneas hacia la Federación, aunque estas dos tareas coincidan.
     await Future.wait([
       for (final entry in const [
@@ -187,11 +187,12 @@ Future<void> main() async {
               continue;
             }
 
-            // Procesar hasta 3 grupos a la vez. El limitador HTTP compartido
-            // en FederacionService impide superar 3 peticiones simultáneas
-            // incluso cuando cada grupo consulta calendario, plantillas y fichas.
-            for (var offset = 0; offset < groups.length; offset += 3) {
-              final batch = groups.skip(offset).take(3).toList();
+            // Procesar hasta 9 grupos a la vez. El limitador HTTP compartido
+            // en FederacionService impide superar 9 peticiones simultáneas
+            // en TODO el proceso, incluso cuando cada grupo consulta jornadas,
+            // plantillas y fichas. Es una prueba controlada de mayor concurrencia.
+            for (var offset = 0; offset < groups.length; offset += 9) {
+              final batch = groups.skip(offset).take(9).toList();
               await Future.wait(batch.map((group) async {
               final key = '$id|$gender|${phase.valor}|${group.valor}';
               final groupWatch = Stopwatch()..start();
