@@ -8,27 +8,28 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: federation-sync
+  cancel-in-progress: false
+
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-
+    timeout-minutes: 45
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Configurar Dart
+      - name: Instalar Dart
         uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
 
       - name: Instalar dependencias
         working-directory: backend_sync
         run: dart pub get
 
-      - name: Analizar código
-        working-directory: backend_sync
-        run: dart analyze
-
-      - name: Sincronizar datos
+      - name: Sincronizar temporada actual
         working-directory: backend_sync
         env:
           PADEL_API_URL: ${{ secrets.PADEL_API_URL }}
