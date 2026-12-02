@@ -37,6 +37,32 @@ Map<String, dynamic> _partidoJson(PartidoCalendario p) => {
   'resultadoValidado': p.resultadoValidado,
 };
 
+Map<String, dynamic> _jugadorPlantillaJson(JugadorPlantilla j) => {
+  'posicion': j.posicion, 'nombre': j.nombre, 'apellido1': j.apellido1,
+  'apellido2': j.apellido2, 'puntosFederacion': j.puntosFederacion,
+  'categoriaEdad': j.categoriaEdad,
+};
+Map<String, dynamic> _jugadorResultadoJson(JugadorResultadoFederativo j) => {
+  'nombre': j.nombre, 'puntosFederacion': j.puntosFederacion,
+};
+Map<String, dynamic> _partidoIndividualJson(PartidoIndividualFederativo p) => {
+  'numeroPartido': p.numeroPartido,
+  'jugadoresLocales': p.jugadoresLocales.map(_jugadorResultadoJson).toList(),
+  'jugadoresVisitantes': p.jugadoresVisitantes.map(_jugadorResultadoJson).toList(),
+  'setsLocales': p.setsLocales, 'setsVisitantes': p.setsVisitantes,
+  'parciales': p.parciales, 'gananLocales': p.gananLocales,
+};
+String _normalizarClave(String value) => value.toLowerCase()
+    .replaceAll(RegExp(r'[áàä]'), 'a').replaceAll(RegExp(r'[éèë]'), 'e')
+    .replaceAll(RegExp(r'[íìï]'), 'i').replaceAll(RegExp(r'[óòö]'), 'o')
+    .replaceAll(RegExp(r'[úùü]'), 'u').replaceAll('ñ', 'n')
+    .replaceAll(RegExp(r'[^a-z0-9 ]'), '').replaceAll(RegExp(r'\s+'), ' ').trim()
+    .replaceAll(' ', '_');
+String _claveFicha(String url) {
+  final uri = Uri.tryParse(url);
+  return 'match|${uri?.queryParameters['id'] ?? uri?.pathSegments.last ?? url.hashCode}';
+}
+
 Future<void> _post({
   required Uri uri,
   required String apiKey,
@@ -78,6 +104,22 @@ Future<void> main() async {
   final errors = <String>[];
 
   try {
+    // Rankings de Liga de ambos géneros, sincronizados como tablas completas.
+    for (final entry in const [('M', 'RANKING LIGA MASCULINO'), ('F', 'RANKING LIGA FEMENINO')]) {
+      try {
+        final rows = await service.obtenerRankingPorNombre(nombreRanking: entry.$2, modalidad: 'ABSOLUTO');
+        await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+          'dataType': 'ranking', 'dataKey': 'ranking|liga|${entry.$1}',
+          'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+          'payload': {'name': entry.$2, 'modality': 'ABSOLUTO', 'gender': entry.$1,
+            'players': rows.map((r) => {'posicion': r.posicion, 'nombre': r.nombre,
+              'puntos': r.puntos, 'urlFicha': r.urlFicha}).toList()},
+        });
+        recordsRead++; recordsUpdated++;
+        stdout.writeln('OK ${entry.$2}: ${rows.length} jugadores');
+      } catch (e) { errors.add('Ranking ${entry.$2}: $e'); stderr.writeln('ERROR ranking ${entry.$2}: $e'); }
+    }
+
     final competitions = await service.obtenerLigas();
     final current = competitions.where((c) => !c.esEscolar && !c.esHistorica).toList();
     if (current.isEmpty) throw Exception('La Federación no ha devuelto competiciones de la temporada actual.');
@@ -178,7 +220,49 @@ Future<void> main() async {
                 );
                 recordsRead++;
                 recordsUpdated += 2;
-                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos');
+
+                // Plantillas de todos los equipos del grupo.
+                for (final teamName in classification.nombresEquipos) {
+                  try {
+                    final roster = await service.obtenerPlantillaEquipo(
+                      idCompeticion: id, grupo: group.valor, nombreEquipo: teamName,
+                    );
+                    final rosterKey = 'roster|$id|${group.valor}|${_normalizarClave(teamName)}';
+                    await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+                      'dataType': 'roster', 'dataKey': rosterKey, 'competitionId': id,
+                      'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+                      'payload': {'competitionId': id, 'gender': gender, 'phase': phase.valor,
+                        'group': group.valor, 'team': teamName,
+                        'players': roster.map(_jugadorPlantillaJson).toList()},
+                    });
+                    recordsRead++; recordsUpdated++;
+                  } catch (e) { errors.add('Plantilla $key/$teamName: $e'); }
+                }
+
+                // Fichas de partidos publicados: sede, tandas, hora y detalle individual.
+                final urlsFicha = calendar.partidos.map((p) => p.urlResultado)
+                    .where((u) => u.isNotEmpty).toSet();
+                for (final urlFicha in urlsFicha) {
+                  try {
+                    final ficha = await service.obtenerFichaPartido(urlFicha);
+                    final fichaJson = {
+                      'local': ficha.local, 'visitante': ficha.visitante,
+                      'jornada': ficha.jornada, 'fecha': ficha.fecha, 'hora': ficha.hora,
+                      'sede': ficha.sede, 'tandas': ficha.tandas,
+                      'resultadoGlobal': ficha.resultadoGlobal,
+                      'resultadoValidado': ficha.resultadoValidado,
+                      'estadoPublicado': ficha.estadoPublicado,
+                      'partidosIndividuales': ficha.partidosIndividuales.map(_partidoIndividualJson).toList(),
+                    };
+                    await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+                      'dataType': 'match', 'dataKey': _claveFicha(urlFicha), 'competitionId': id,
+                      'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+                      'payload': {'url': urlFicha, 'match': fichaJson},
+                    });
+                    recordsRead++; recordsUpdated++;
+                  } catch (e) { errors.add('Ficha partido $urlFicha: $e'); }
+                }
+                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos; plantillas y fichas procesadas');
               } catch (e) {
                 errors.add('$key: $e');
                 stderr.writeln('ERROR $key: $e');
