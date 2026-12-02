@@ -303,9 +303,10 @@ class FederacionService {
 
   // Extractor autónomo para GitHub Actions: no utiliza SQLite ni Flutter.
   static final http.Client _cliente = http.Client();
-  // Límite GLOBAL para todas las peticiones HTTP a la Federación en este proceso.
+  // Límite GLOBAL experimental: máximo 9 peticiones HTTP simultáneas a la Federación.
+  // Se aumenta de 3 a 9 para medir el rendimiento sin lanzar peticiones ilimitadas.
   static final _FederationRequestLimiter _limiterFederacion =
-      _FederationRequestLimiter(3);
+      _FederationRequestLimiter(9);
 
   // Evita duplicar consultas simultáneas para la misma licencia o jugador.
   static final Map<String, Future<CategoriaJugadorFederativa?>> _categoriasEnCurso = {};
