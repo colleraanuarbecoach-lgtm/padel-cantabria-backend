@@ -268,6 +268,8 @@ class DatosRankingLigaJugador {
 }
 
 class FederacionService {
+  final Map<String, Future<CategoriaJugadorFederativa?>>
+      _categoriasEnCurso = {};
   static const String _url = 'https://www.federacioncantabradepadel.com/Ligas';
   static const String _dominioCalendario = 'www.federacioncantabradepadel.com';
 
