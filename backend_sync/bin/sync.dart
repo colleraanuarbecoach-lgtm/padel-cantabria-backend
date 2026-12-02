@@ -104,21 +104,45 @@ Future<void> main() async {
   final errors = <String>[];
 
   try {
-    // Rankings de Liga de ambos géneros, sincronizados como tablas completas.
-    for (final entry in const [('M', 'RANKING LIGA MASCULINO'), ('F', 'RANKING LIGA FEMENINO')]) {
-      try {
-        final rows = await service.obtenerRankingPorNombre(nombreRanking: entry.$2, modalidad: 'ABSOLUTO');
-        await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-          'dataType': 'ranking', 'dataKey': 'ranking|liga|${entry.$1}',
-          'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
-          'payload': {'name': entry.$2, 'modality': 'ABSOLUTO', 'gender': entry.$1,
-            'players': rows.map((r) => {'posicion': r.posicion, 'nombre': r.nombre,
-              'puntos': r.puntos, 'urlFicha': r.urlFicha}).toList()},
-        });
-        recordsRead++; recordsUpdated++;
-        stdout.writeln('OK ${entry.$2}: ${rows.length} jugadores');
-      } catch (e) { errors.add('Ranking ${entry.$2}: $e'); stderr.writeln('ERROR ranking ${entry.$2}: $e'); }
-    }
+    // Rankings completos masculino y femenino en paralelo.
+    // El limitador global del servicio mantiene como máximo 3 peticiones HTTP
+    // simultáneas hacia la Federación, aunque estas dos tareas coincidan.
+    await Future.wait([
+      for (final entry in const [
+        ('M', 'RANKING LIGA MASCULINO'),
+        ('F', 'RANKING LIGA FEMENINO'),
+      ])
+        (() async {
+          try {
+            final rows = await service.obtenerRankingPorNombre(
+              nombreRanking: entry.$2,
+              modalidad: 'ABSOLUTO',
+            );
+            await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+              'dataType': 'ranking',
+              'dataKey': 'ranking|liga|${entry.$1}',
+              'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+              'payload': {
+                'name': entry.$2,
+                'modality': 'ABSOLUTO',
+                'gender': entry.$1,
+                'players': rows.map((r) => {
+                  'posicion': r.posicion,
+                  'nombre': r.nombre,
+                  'puntos': r.puntos,
+                  'urlFicha': r.urlFicha,
+                }).toList(),
+              },
+            });
+            recordsRead++;
+            recordsUpdated++;
+            stdout.writeln('OK ${entry.$2}: ${rows.length} jugadores');
+          } catch (e) {
+            errors.add('Ranking ${entry.$2}: $e');
+            stderr.writeln('ERROR ranking ${entry.$2}: $e');
+          }
+        })(),
+    ]);
 
     final competitions = await service.obtenerLigas();
     final current = competitions.where((c) => !c.esEscolar && !c.esHistorica).toList();
@@ -163,8 +187,14 @@ Future<void> main() async {
               continue;
             }
 
-            for (final group in groups) {
+            // Procesar hasta 3 grupos a la vez. El limitador HTTP compartido
+            // en FederacionService impide superar 3 peticiones simultáneas
+            // incluso cuando cada grupo consulta calendario, plantillas y fichas.
+            for (var offset = 0; offset < groups.length; offset += 3) {
+              final batch = groups.skip(offset).take(3).toList();
+              await Future.wait(batch.map((group) async {
               final key = '$id|$gender|${phase.valor}|${group.valor}';
+              final groupWatch = Stopwatch()..start();
               try {
                 final classification = await service.obtenerDatosGrupo(
                   idCompeticion: id,
@@ -262,11 +292,14 @@ Future<void> main() async {
                     recordsRead++; recordsUpdated++;
                   } catch (e) { errors.add('Ficha partido $urlFicha: $e'); }
                 }
-                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos; plantillas y fichas procesadas');
+                groupWatch.stop();
+                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos; plantillas y fichas procesadas en ${groupWatch.elapsed.inSeconds}s');
               } catch (e) {
+                groupWatch.stop();
                 errors.add('$key: $e');
-                stderr.writeln('ERROR $key: $e');
+                stderr.writeln('ERROR $key tras ${groupWatch.elapsed.inSeconds}s: $e');
               }
+              }));
             }
           }
         } catch (e) {
