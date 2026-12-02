@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
@@ -267,12 +269,43 @@ class DatosRankingLigaJugador {
   });
 }
 
+class _FederationRequestLimiter {
+  _FederationRequestLimiter(this.limit);
+
+  final int limit;
+  int _active = 0;
+  final Queue<Completer<void>> _waiting = Queue<Completer<void>>();
+
+  Future<T> run<T>(Future<T> Function() action) async {
+    if (_active >= limit) {
+      final waiter = Completer<void>();
+      _waiting.addLast(waiter);
+      await waiter.future;
+    } else {
+      _active++;
+    }
+
+    try {
+      return await action();
+    } finally {
+      if (_waiting.isNotEmpty) {
+        _waiting.removeFirst().complete();
+      } else {
+        _active--;
+      }
+    }
+  }
+}
+
 class FederacionService {
   static const String _url = 'https://www.federacioncantabradepadel.com/Ligas';
   static const String _dominioCalendario = 'www.federacioncantabradepadel.com';
 
   // Extractor autónomo para GitHub Actions: no utiliza SQLite ni Flutter.
   static final http.Client _cliente = http.Client();
+  // Límite GLOBAL para todas las peticiones HTTP a la Federación en este proceso.
+  static final _FederationRequestLimiter _limiterFederacion =
+      _FederationRequestLimiter(3);
 
   // Evita duplicar consultas simultáneas para la misma licencia o jugador.
   static final Map<String, Future<CategoriaJugadorFederativa?>> _categoriasEnCurso = {};
@@ -281,10 +314,10 @@ class FederacionService {
     Uri uri, {
     Duration cacheDuracion = const Duration(minutes: 2),
   }) async {
-    final respuesta = await _cliente.get(
+    final respuesta = await _limiterFederacion.run(() => _cliente.get(
       uri,
       headers: const {'User-Agent': 'Mozilla/5.0 (compatible; PadelCantabriaSync/1.0)'},
-    ).timeout(const Duration(seconds: 35));
+    ).timeout(const Duration(seconds: 35)));
     if (respuesta.statusCode != 200) {
       throw Exception('Error HTTP ${respuesta.statusCode} al consultar ${uri.path}');
     }
@@ -315,9 +348,9 @@ class FederacionService {
   }
 
   Future<CategoriaJugadorFederativa?> _consultarCategoria({required String nombre, required String licencia}) async {
-    final respuesta = await _cliente.post(Uri.parse(_urlCategorias),
+    final respuesta = await _limiterFederacion.run(() => _cliente.post(Uri.parse(_urlCategorias),
       headers: const {'User-Agent': 'Mozilla/5.0', 'Content-Type': 'application/x-www-form-urlencoded'},
-      body: {'dni': '', 'numlicencia': licencia, 'nombre': nombre, 'genero': 'T', 'categoria': 'T', 'equipo': 'T'});
+      body: {'dni': '', 'numlicencia': licencia, 'nombre': nombre, 'genero': 'T', 'categoria': 'T', 'equipo': 'T'}).timeout(const Duration(seconds: 35)));
     if (respuesta.statusCode != 200) throw Exception('Error HTTP ${respuesta.statusCode} al consultar categorías federativas');
     final html = latin1.decode(respuesta.bodyBytes, allowInvalid: true);
     final doc = html_parser.parse(html);
@@ -398,13 +431,15 @@ class FederacionService {
   /// Descarga el ranking completo elegido. No utiliza el buscador nominal:
   /// se parsean todas las filas devueltas por la Federación.
   Future<List<FilaRankingJugador>> obtenerRankingCompleto({required String codigoRanking, String modalidad = 'ABSOLUTO', String nombreJugador = ''}) async {
-    final respuesta = await _cliente.post(Uri.parse(_urlRankings),
+    final respuesta = await _limiterFederacion.run(() => _cliente.post(
+      Uri.parse(_urlRankings),
       headers: const {
         'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/120.0 Mobile Safari/537.36',
         'Content-Type': 'application/x-www-form-urlencoded',
         'Referer': _urlRankings,
       },
-      body: {'modalidad': modalidad, 'rnk': codigoRanking, 'nombre': nombreJugador.trim()});
+      body: {'modalidad': modalidad, 'rnk': codigoRanking, 'nombre': nombreJugador.trim()},
+    ).timeout(const Duration(seconds: 35)));
     if (respuesta.statusCode != 200) throw Exception('Error HTTP ${respuesta.statusCode} al consultar ranking');
     final html = latin1.decode(respuesta.bodyBytes, allowInvalid: true);
     final doc = html_parser.parse(html);
