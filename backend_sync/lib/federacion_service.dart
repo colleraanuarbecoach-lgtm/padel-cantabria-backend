@@ -274,6 +274,9 @@ class FederacionService {
   // Extractor autónomo para GitHub Actions: no utiliza SQLite ni Flutter.
   static final http.Client _cliente = http.Client();
 
+  // Evita duplicar consultas simultáneas para la misma licencia o jugador.
+  static final Map<String, Future<CategoriaJugadorFederativa?>> _categoriasEnCurso = {};
+
   Future<String> _obtenerHtml(
     Uri uri, {
     Duration cacheDuracion = const Duration(minutes: 2),
