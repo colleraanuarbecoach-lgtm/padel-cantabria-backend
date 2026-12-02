@@ -1,10 +1,8 @@
-name: backend_sync
-description: Sincronizador de datos de la Federación Cántabra de Pádel.
-version: 1.0.0
-
+name: padel_cantabria_backend_sync
+description: Extractor independiente de la Federación Cántabra de Pádel para GitHub Actions.
+publish_to: none
 environment:
-  sdk: '>=3.0.0 <4.0.0'
-
+  sdk: '>=3.3.0 <4.0.0'
 dependencies:
-  http: ^1.2.2
-  html: ^0.15.4
+  http: ^1.6.0
+  html: ^0.15.7
