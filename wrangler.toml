@@ -10,3 +10,9 @@ migrations_dir = "migrations"
 
 [vars]
 API_VERSION = "v1"
+GITHUB_REPOSITORY = "colleraanuarbecoach-lgtm/padel-cantabria-backend"
+GITHUB_WORKFLOW_FILE = "sync-federation.yml"
+GITHUB_BRANCH = "main"
+
+[triggers]
+crons = ["*/15 * * * *"]
