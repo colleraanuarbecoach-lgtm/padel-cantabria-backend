@@ -303,6 +303,9 @@ class FederacionService {
 
   // Extractor autónomo para GitHub Actions: no utiliza SQLite ni Flutter.
   static final http.Client _cliente = http.Client();
+
+  /// Cierra el cliente HTTP compartido al terminar el proceso de sincronización.
+  void cerrarCliente() => _cliente.close();
   // Límite GLOBAL experimental: máximo 9 peticiones HTTP simultáneas a la Federación.
   // Se aumenta de 3 a 9 para medir el rendimiento sin lanzar peticiones ilimitadas.
   static final _FederationRequestLimiter _limiterFederacion =
