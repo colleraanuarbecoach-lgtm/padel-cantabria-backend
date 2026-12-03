@@ -1,3 +1,5 @@
+import { scheduled } from './scheduled_handler.js';
+
 const cors = {
   'access-control-allow-origin': '*',
   'access-control-allow-methods': 'GET,POST,OPTIONS',
@@ -26,6 +28,7 @@ function parsePayload(value) {
 }
 
 export default {
+  scheduled,
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
