@@ -254,25 +254,34 @@ Future<void> main() async {
                 recordsRead++;
                 recordsUpdated += 2;
 
-                // Plantillas de todos los equipos del grupo.
+                // Plantillas y fichas: preparar todas las tareas y ejecutarlas
+                // en paralelo. FederacionService aplica un límite GLOBAL de
+                // 9 descargas HTTP simultáneas para no saturar la web oficial.
+                final tareasDatos = <Future<void>>[];
+
                 for (final teamName in classification.nombresEquipos) {
-                  try {
-                    final roster = await service.obtenerPlantillaEquipo(
-                      idCompeticion: id, grupo: group.valor, nombreEquipo: teamName,
-                    );
-                    final rosterKey = 'roster|$id|${group.valor}|${_normalizarClave(teamName)}';
-                    await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-                      'dataType': 'roster', 'dataKey': rosterKey, 'competitionId': id,
-                      'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
-                      'payload': {'competitionId': id, 'gender': gender, 'phase': phase.valor,
-                        'group': group.valor, 'team': teamName,
-                        'players': roster.map(_jugadorPlantillaJson).toList()},
-                    });
-                    recordsRead++; recordsUpdated++;
-                  } catch (e) { errors.add('Plantilla $key/$teamName: $e'); }
+                  tareasDatos.add(() async {
+                    try {
+                      final roster = await service.obtenerPlantillaEquipo(
+                        idCompeticion: id, grupo: group.valor, nombreEquipo: teamName,
+                      );
+                      final rosterKey = 'roster|$id|${group.valor}|${_normalizarClave(teamName)}';
+                      await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+                        'dataType': 'roster', 'dataKey': rosterKey, 'competitionId': id,
+                        'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+                        'payload': {'competitionId': id, 'gender': gender, 'phase': phase.valor,
+                          'group': group.valor, 'team': teamName,
+                          'players': roster.map(_jugadorPlantillaJson).toList()},
+                      });
+                      recordsRead++;
+                      recordsUpdated++;
+                    } catch (e) {
+                      errors.add('Plantilla $key/$teamName: $e');
+                    }
+                  }());
                 }
 
-                // Fichas de partidos publicados: sede, tandas, hora y detalle individual.
+                // Fichas de partidos publicados: se deduplican por URL y equipos.
                 final partidosConFicha = <String, PartidoCalendario>{};
                 for (final partido in calendar.partidos) {
                   final urlFicha = partido.urlResultado.trim();
@@ -281,39 +290,49 @@ Future<void> main() async {
                     partidosConFicha.putIfAbsent('$urlFicha|${equipos[0]}|${equipos[1]}', () => partido);
                   }
                 }
+
                 for (final entrada in partidosConFicha.values) {
-                  final urlFicha = entrada.urlResultado.trim();
-                  try {
-                    final ficha = await service.obtenerFichaPartido(urlFicha);
-                    final localEsperado = _normalizarClave(entrada.local);
-                    final visitanteEsperado = _normalizarClave(entrada.visitante);
-                    final localObtenido = _normalizarClave(ficha.local);
-                    final visitanteObtenido = _normalizarClave(ficha.visitante);
-                    final coincide = (localObtenido == localEsperado && visitanteObtenido == visitanteEsperado) ||
-                        (localObtenido == visitanteEsperado && visitanteObtenido == localEsperado);
-                    if (!coincide) {
-                      errors.add('Ficha descartada por equipos distintos: $urlFicha (${ficha.local} / ${ficha.visitante})');
-                      continue;
+                  tareasDatos.add(() async {
+                    final urlFicha = entrada.urlResultado.trim();
+                    try {
+                      final ficha = await service.obtenerFichaPartido(urlFicha);
+                      final localEsperado = _normalizarClave(entrada.local);
+                      final visitanteEsperado = _normalizarClave(entrada.visitante);
+                      final localObtenido = _normalizarClave(ficha.local);
+                      final visitanteObtenido = _normalizarClave(ficha.visitante);
+                      final coincide = (localObtenido == localEsperado && visitanteObtenido == visitanteEsperado) ||
+                          (localObtenido == visitanteEsperado && visitanteObtenido == localEsperado);
+                      if (!coincide) {
+                        errors.add('Ficha descartada por equipos distintos: $urlFicha (${ficha.local} / ${ficha.visitante})');
+                        return;
+                      }
+                      final fichaJson = {
+                        'local': ficha.local, 'visitante': ficha.visitante,
+                        'jornada': ficha.jornada, 'fecha': ficha.fecha, 'hora': ficha.hora,
+                        'sede': ficha.sede, 'tandas': ficha.tandas,
+                        'resultadoGlobal': ficha.resultadoGlobal,
+                        'resultadoValidado': ficha.resultadoValidado,
+                        'estadoPublicado': ficha.estadoPublicado,
+                        'partidosIndividuales': ficha.partidosIndividuales.map(_partidoIndividualJson).toList(),
+                      };
+                      await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+                        'dataType': 'match',
+                        'dataKey': _claveFicha(urlFicha, entrada.local, entrada.visitante),
+                        'competitionId': id,
+                        'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+                        'payload': {'url': urlFicha, 'match': fichaJson},
+                      });
+                      recordsRead++;
+                      recordsUpdated++;
+                    } catch (e) {
+                      errors.add('Ficha partido $urlFicha: $e');
                     }
-                    final fichaJson = {
-                      'local': ficha.local, 'visitante': ficha.visitante,
-                      'jornada': ficha.jornada, 'fecha': ficha.fecha, 'hora': ficha.hora,
-                      'sede': ficha.sede, 'tandas': ficha.tandas,
-                      'resultadoGlobal': ficha.resultadoGlobal,
-                      'resultadoValidado': ficha.resultadoValidado,
-                      'estadoPublicado': ficha.estadoPublicado,
-                      'partidosIndividuales': ficha.partidosIndividuales.map(_partidoIndividualJson).toList(),
-                    };
-                    await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-                      'dataType': 'match', 'dataKey': _claveFicha(urlFicha, entrada.local, entrada.visitante), 'competitionId': id,
-                      'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
-                      'payload': {'url': urlFicha, 'match': fichaJson},
-                    });
-                    recordsRead++; recordsUpdated++;
-                  } catch (e) { errors.add('Ficha partido $urlFicha: $e'); }
+                  }());
                 }
+
+                await Future.wait(tareasDatos);
                 groupWatch.stop();
-                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos; plantillas y fichas procesadas en ${groupWatch.elapsed.inSeconds}s');
+                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos, ${classification.nombresEquipos.length} plantillas y ${partidosConFicha.length} fichas; procesado en ${groupWatch.elapsed.inSeconds}s');
               } catch (e) {
                 groupWatch.stop();
                 errors.add('$key: $e');
