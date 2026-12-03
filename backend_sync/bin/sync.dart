@@ -383,5 +383,8 @@ Future<void> main() async {
       );
     } catch (_) {}
     exitCode = 1;
+  } finally {
+    // Libera las conexiones HTTP y permite que Dart finalice el proceso.
+    service.cerrarCliente();
   }
 }
