@@ -58,9 +58,11 @@ String _normalizarClave(String value) => value.toLowerCase()
     .replaceAll(RegExp(r'[úùü]'), 'u').replaceAll('ñ', 'n')
     .replaceAll(RegExp(r'[^a-z0-9 ]'), '').replaceAll(RegExp(r'\s+'), ' ').trim()
     .replaceAll(' ', '_');
-String _claveFicha(String url) {
+String _claveFicha(String url, String local, String visitante) {
   final uri = Uri.tryParse(url);
-  return 'match|${uri?.queryParameters['id'] ?? uri?.pathSegments.last ?? url.hashCode}';
+  final id = uri?.queryParameters['id'] ?? uri?.pathSegments.last ?? url.hashCode.toString();
+  final equipos = [_normalizarClave(local), _normalizarClave(visitante)]..sort();
+  return 'match|$id|${equipos[0]}|${equipos[1]}';
 }
 
 Future<void> _post({
@@ -104,45 +106,21 @@ Future<void> main() async {
   final errors = <String>[];
 
   try {
-    // Rankings completos masculino y femenino en paralelo.
-    // El limitador global del servicio mantiene como máximo 9 peticiones HTTP
-    // simultáneas hacia la Federación, aunque estas dos tareas coincidan.
-    await Future.wait([
-      for (final entry in const [
-        ('M', 'RANKING LIGA MASCULINO'),
-        ('F', 'RANKING LIGA FEMENINO'),
-      ])
-        (() async {
-          try {
-            final rows = await service.obtenerRankingPorNombre(
-              nombreRanking: entry.$2,
-              modalidad: 'ABSOLUTO',
-            );
-            await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-              'dataType': 'ranking',
-              'dataKey': 'ranking|liga|${entry.$1}',
-              'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
-              'payload': {
-                'name': entry.$2,
-                'modality': 'ABSOLUTO',
-                'gender': entry.$1,
-                'players': rows.map((r) => {
-                  'posicion': r.posicion,
-                  'nombre': r.nombre,
-                  'puntos': r.puntos,
-                  'urlFicha': r.urlFicha,
-                }).toList(),
-              },
-            });
-            recordsRead++;
-            recordsUpdated++;
-            stdout.writeln('OK ${entry.$2}: ${rows.length} jugadores');
-          } catch (e) {
-            errors.add('Ranking ${entry.$2}: $e');
-            stderr.writeln('ERROR ranking ${entry.$2}: $e');
-          }
-        })(),
-    ]);
+    // Rankings de Liga de ambos géneros, sincronizados como tablas completas.
+    for (final entry in const [('M', 'RANKING LIGA MASCULINO'), ('F', 'RANKING LIGA FEMENINO')]) {
+      try {
+        final rows = await service.obtenerRankingPorNombre(nombreRanking: entry.$2, modalidad: 'ABSOLUTO');
+        await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+          'dataType': 'ranking', 'dataKey': 'ranking|liga|${entry.$1}',
+          'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+          'payload': {'name': entry.$2, 'modality': 'ABSOLUTO', 'gender': entry.$1,
+            'players': rows.map((r) => {'posicion': r.posicion, 'nombre': r.nombre,
+              'puntos': r.puntos, 'urlFicha': r.urlFicha}).toList()},
+        });
+        recordsRead++; recordsUpdated++;
+        stdout.writeln('OK ${entry.$2}: ${rows.length} jugadores');
+      } catch (e) { errors.add('Ranking ${entry.$2}: $e'); stderr.writeln('ERROR ranking ${entry.$2}: $e'); }
+    }
 
     final competitions = await service.obtenerLigas();
     final current = competitions.where((c) => !c.esEscolar && !c.esHistorica).toList();
@@ -187,15 +165,8 @@ Future<void> main() async {
               continue;
             }
 
-            // Procesar hasta 9 grupos a la vez. El limitador HTTP compartido
-            // en FederacionService impide superar 9 peticiones simultáneas
-            // en TODO el proceso, incluso cuando cada grupo consulta jornadas,
-            // plantillas y fichas. Es una prueba controlada de mayor concurrencia.
-            for (var offset = 0; offset < groups.length; offset += 9) {
-              final batch = groups.skip(offset).take(9).toList();
-              await Future.wait(batch.map((group) async {
+            for (final group in groups) {
               final key = '$id|$gender|${phase.valor}|${group.valor}';
-              final groupWatch = Stopwatch()..start();
               try {
                 final classification = await service.obtenerDatosGrupo(
                   idCompeticion: id,
@@ -271,11 +242,23 @@ Future<void> main() async {
                 }
 
                 // Fichas de partidos publicados: sede, tandas, hora y detalle individual.
-                final urlsFicha = calendar.partidos.map((p) => p.urlResultado)
-                    .where((u) => u.isNotEmpty).toSet();
-                for (final urlFicha in urlsFicha) {
+                // Una misma URL puede aparecer asociada a más de un encuentro
+                // si la Federación reutiliza identificadores. Procesamos cada
+                // partido y particionamos la clave por la pareja de equipos.
+                final partidosConFicha = calendar.partidos
+                    .where((p) => p.urlResultado.trim().isNotEmpty)
+                    .toList();
+                final procesados = <String>{};
+                for (final partido in partidosConFicha) {
+                  final urlFicha = partido.urlResultado.trim();
+                  final claveMatch = _claveFicha(urlFicha, partido.local, partido.visitante);
+                  if (!procesados.add(claveMatch)) continue;
                   try {
-                    final ficha = await service.obtenerFichaPartido(urlFicha);
+                    final ficha = await service.obtenerFichaPartido(
+                      urlFicha,
+                      equipoLocalEsperado: partido.local,
+                      equipoVisitanteEsperado: partido.visitante,
+                    );
                     final fichaJson = {
                       'local': ficha.local, 'visitante': ficha.visitante,
                       'jornada': ficha.jornada, 'fecha': ficha.fecha, 'hora': ficha.hora,
@@ -286,21 +269,18 @@ Future<void> main() async {
                       'partidosIndividuales': ficha.partidosIndividuales.map(_partidoIndividualJson).toList(),
                     };
                     await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-                      'dataType': 'match', 'dataKey': _claveFicha(urlFicha), 'competitionId': id,
+                      'dataType': 'match', 'dataKey': claveMatch, 'competitionId': id,
                       'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
                       'payload': {'url': urlFicha, 'match': fichaJson},
                     });
                     recordsRead++; recordsUpdated++;
-                  } catch (e) { errors.add('Ficha partido $urlFicha: $e'); }
+                  } catch (e) { errors.add('Ficha partido $urlFicha (${partido.local} - ${partido.visitante}): $e'); }
                 }
-                groupWatch.stop();
-                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos; plantillas y fichas procesadas en ${groupWatch.elapsed.inSeconds}s');
+                stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos; plantillas y fichas procesadas');
               } catch (e) {
-                groupWatch.stop();
                 errors.add('$key: $e');
-                stderr.writeln('ERROR $key tras ${groupWatch.elapsed.inSeconds}s: $e');
+                stderr.writeln('ERROR $key: $e');
               }
-              }));
             }
           }
         } catch (e) {
