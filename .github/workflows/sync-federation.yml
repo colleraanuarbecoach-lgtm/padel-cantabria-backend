@@ -1,17 +1,13 @@
 name: Sincronizar Federación Cántabra
 
 on:
-  # Cada 15 minutos. Se desplaza 3 minutos para evitar el pico de carga
-  # de GitHub al comienzo exacto de cada hora.
-  schedule:
-    - cron: '3,18,33,48 * * * *'
+  # El disparador periódico lo gestiona Cloudflare Cron.
+  # Se conserva la ejecución manual como mecanismo de emergencia.
   workflow_dispatch:
 
 permissions:
   contents: read
 
-# Evita dos sincronizaciones simultáneas. Si una ejecución tarda más de 15 min,
-# la siguiente queda pendiente en vez de cancelar la que está escribiendo en D1.
 concurrency:
   group: federation-sync
   cancel-in-progress: false
