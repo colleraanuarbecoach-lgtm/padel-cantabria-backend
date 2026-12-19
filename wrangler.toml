@@ -15,4 +15,4 @@ GITHUB_WORKFLOW_FILE = "sync-federation.yml"
 GITHUB_BRANCH = "main"
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["0 * * * *"]
