@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -88,6 +89,25 @@ Future<void> _post({
   }
 }
 
+Future<void> _enviarHeartbeat({
+  required Uri base,
+  required String apiKey,
+  required String runId,
+  required String stage,
+  String status = 'running',
+}) async {
+  await _post(
+    uri: base.resolve('internal/v1/sync-heartbeat'),
+    apiKey: apiKey,
+    body: {
+      'runId': runId,
+      'progressAt': DateTime.now().toUtc().toIso8601String(),
+      'status': status,
+      'stage': stage,
+    },
+  );
+}
+
 Future<void> main() async {
   final baseUrl = Platform.environment['PADEL_API_URL']?.trim();
   final apiKey = Platform.environment['SYNC_API_KEY']?.trim();
@@ -100,6 +120,20 @@ Future<void> main() async {
   final base = Uri.parse(baseUrl.endsWith('/') ? baseUrl : '$baseUrl/');
   final service = FederacionService();
   final startedAt = DateTime.now().toUtc().toIso8601String();
+  final runId = Platform.environment['GITHUB_RUN_ID']?.trim();
+  var etapaActual = 'Arranque de sincronización';
+  Timer? heartbeatTimer;
+  if (runId != null && runId.isNotEmpty) {
+    try {
+      await _enviarHeartbeat(base: base, apiKey: apiKey, runId: runId, stage: etapaActual);
+      heartbeatTimer = Timer.periodic(const Duration(minutes: 5), (_) {
+        _enviarHeartbeat(base: base, apiKey: apiKey, runId: runId, stage: etapaActual)
+            .catchError((Object e) => stderr.writeln('Aviso: no se pudo enviar heartbeat: $e'));
+      });
+    } catch (e) {
+      stderr.writeln('Aviso: no se pudo registrar el heartbeat inicial: $e');
+    }
+  }
   var recordsRead = 0;
   var recordsCreated = 0;
   var recordsUpdated = 0;
@@ -146,6 +180,7 @@ Future<void> main() async {
         })(),
     ]);
 
+    etapaActual = 'Consultando competiciones';
     final competitions = await service.obtenerLigas();
     final current = competitions.where((c) => !c.esEscolar && !c.esHistorica).toList();
     if (current.isEmpty) throw Exception('La Federación no ha devuelto competiciones de la temporada actual.');
@@ -174,6 +209,7 @@ Future<void> main() async {
       recordsRead++;
 
       for (final gender in const ['M', 'F']) {
+        etapaActual = 'Competición ${competition.nombre} / género $gender';
         try {
           final phases = await service.obtenerFases(idCompeticion: id, genero: gender);
           for (final phase in phases) {
@@ -197,6 +233,7 @@ Future<void> main() async {
               final batch = groups.skip(offset).take(9).toList();
               await Future.wait(batch.map((group) async {
               final key = '$id|$gender|${phase.valor}|${group.valor}';
+              etapaActual = 'Procesando ${competition.nombre} / $gender / ${phase.nombre} / ${group.nombre}';
               final groupWatch = Stopwatch()..start();
               try {
                 final classification = await service.obtenerDatosGrupo(
@@ -333,10 +370,16 @@ Future<void> main() async {
                 await Future.wait(tareasDatos);
                 groupWatch.stop();
                 stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos, ${classification.nombresEquipos.length} plantillas y ${partidosConFicha.length} fichas; procesado en ${groupWatch.elapsed.inSeconds}s');
+                if (runId != null && runId.isNotEmpty) {
+                  await _enviarHeartbeat(base: base, apiKey: apiKey, runId: runId, stage: 'Grupo completado: ${competition.nombre} / $gender / ${phase.nombre} / ${group.nombre}');
+                }
               } catch (e) {
                 groupWatch.stop();
                 errors.add('$key: $e');
                 stderr.writeln('ERROR $key tras ${groupWatch.elapsed.inSeconds}s: $e');
+                if (runId != null && runId.isNotEmpty) {
+                  try { await _enviarHeartbeat(base: base, apiKey: apiKey, runId: runId, stage: 'Grupo con error, continúa: $key'); } catch (_) {}
+                }
               }
               }));
             }
@@ -350,6 +393,10 @@ Future<void> main() async {
 
     final finishedAt = DateTime.now().toUtc().toIso8601String();
     final status = errors.isEmpty ? 'ok' : (recordsUpdated > 0 ? 'partial' : 'error');
+    heartbeatTimer?.cancel();
+    if (runId != null && runId.isNotEmpty) {
+      try { await _enviarHeartbeat(base: base, apiKey: apiKey, runId: runId, stage: 'Sincronización finalizada: $status', status: 'completed'); } catch (_) {}
+    }
     await _post(
       uri: base.resolve('internal/v1/sync-run'),
       apiKey: apiKey,
@@ -366,6 +413,10 @@ Future<void> main() async {
     if (status == 'error') exitCode = 1;
     stdout.writeln('Sincronización finalizada: $status; lecturas=$recordsRead; errores=${errors.length}');
   } catch (e, stack) {
+    heartbeatTimer?.cancel();
+    if (runId != null && runId.isNotEmpty) {
+      try { await _enviarHeartbeat(base: base, apiKey: apiKey, runId: runId, stage: 'Fallo general: $e', status: 'error'); } catch (_) {}
+    }
     stderr.writeln('Fallo general de sincronización: $e\n$stack');
     try {
       await _post(
@@ -384,6 +435,7 @@ Future<void> main() async {
     } catch (_) {}
     exitCode = 1;
   } finally {
+    heartbeatTimer?.cancel();
     // Libera las conexiones HTTP y permite que Dart finalice el proceso.
     service.cerrarCliente();
   }
