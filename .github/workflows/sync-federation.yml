@@ -7,15 +7,16 @@ on:
 
 permissions:
   contents: read
+  actions: write
 
 concurrency:
   group: federation-sync
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   sync:
     runs-on: ubuntu-latest
-    timeout-minutes: 14
+    timeout-minutes: 60
     steps:
       - name: Descargar repositorio
         uses: actions/checkout@v4
@@ -34,4 +35,5 @@ jobs:
         env:
           PADEL_API_URL: ${{ secrets.PADEL_API_URL }}
           SYNC_API_KEY: ${{ secrets.SYNC_API_KEY }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
         run: dart run bin/sync.dart
