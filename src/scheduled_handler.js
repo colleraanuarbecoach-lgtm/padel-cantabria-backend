@@ -89,3 +89,8 @@ export async function scheduled(controller, env, ctx) {
       console.error('[cron-sync] GitHub rechazó el dispatch:', dispatch.status, await dispatch.text());
       return;
     }
+
+    } catch (error) {
+    console.error('[cron-sync] Error inesperado:', String(error));
+  }
+}
