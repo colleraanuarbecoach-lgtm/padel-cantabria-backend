@@ -54,7 +54,7 @@ export default {
       if (dataMatch && request.method === 'GET') {
         const dataKey = decodeURIComponent(dataMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
-        const row = await env.db.prepare(`SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM current_data WHERE data_type = ? AND data_key = ?`).bind(dataType, dataKey).first();
+        const row = await env.db.prepare('SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM current_data WHERE data_type = ? AND data_key = ?').bind(dataType, dataKey).first();
         if (!row) return json({ error: 'not_found', dataType, dataKey }, 404);
         return json({ ...row, payload: parsePayload(row.payload) });
       }
@@ -64,7 +64,7 @@ export default {
         const dataKey = decodeURIComponent(historyMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
         const limit = Math.min(Math.max(Number(url.searchParams.get('limit') || 50), 1), 200);
-        const { results = [] } = await env.db.prepare(`SELECT id, data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM data_history WHERE data_type = ? AND data_key = ? ORDER BY source_updated_at DESC, id DESC LIMIT ?`).bind(dataType, dataKey, limit).all();
+        const { results = [] } = await env.db.prepare('SELECT id, data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM data_history WHERE data_type = ? AND data_key = ? ORDER BY source_updated_at DESC, id DESC LIMIT ?').bind(dataType, dataKey, limit).all();
         return json({ data: results.map(row => ({ ...row, payload: parsePayload(row.payload) })) });
       }
 
@@ -97,9 +97,43 @@ export default {
         const now = new Date().toISOString();
         await env.db.batch([
           env.db.prepare('INSERT INTO data_history (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?)').bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
-          env.db.prepare(`INSERT INTO current_data (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(data_type, data_key) DO UPDATE SET competition_id=excluded.competition_id, payload=excluded.payload, source_updated_at=excluded.source_updated_at, stored_at=excluded.stored_at WHERE excluded.source_updated_at >= current_data.source_updated_at`).bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
+          env.db.prepare('INSERT INTO current_data (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(data_type, data_key) DO UPDATE SET competition_id=excluded.competition_id, payload=excluded.payload, source_updated_at=excluded.source_updated_at, stored_at=excluded.stored_at WHERE excluded.source_updated_at >= current_data.source_updated_at').bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
         ]);
         return json({ ok: true, stored: true, dataType, dataKey, sourceUpdatedAt });
+      }
+
+      if (url.pathname === '/internal/v1/sync-heartbeat' && request.method === 'POST') {
+        if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
+        let body;
+        try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
+        const runId = String(body?.runId || '').trim();
+        const progressAt = validTimestamp(body?.progressAt) ? body.progressAt : new Date().toISOString();
+        const status = ['running', 'completed', 'error'].includes(body?.status) ? body.status : 'running';
+        const stage = typeof body?.stage === 'string' ? body.stage.slice(0, 200) : '';
+        if (!runId) return json({ error: 'required_fields', required: ['runId'] }, 400);
+        await env.db.prepare(`INSERT INTO sync_heartbeats (run_id, started_at, last_progress_at, status, stage)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(run_id) DO UPDATE SET last_progress_at=excluded.last_progress_at,
+          status=excluded.status, stage=excluded.stage`).bind(runId, progressAt, progressAt, status, stage).run();
+        return json({ ok: true, runId, status, progressAt });
+      }
+
+      if (url.pathname === '/internal/v1/sync-heartbeat' && request.method === 'POST') {
+        if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
+        let body;
+        try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
+        const runId = String(body?.runId || '').trim();
+        const progressAt = validTimestamp(body?.progressAt) ? body.progressAt : new Date().toISOString();
+        const status = ['running', 'completed', 'error'].includes(body?.status) ? body.status : 'running';
+        const stage = typeof body?.stage === 'string' ? body.stage.slice(0, 200) : '';
+        if (!runId) return json({ error: 'required_fields', required: ['runId'] }, 400);
+        await env.db.prepare(`INSERT INTO sync_heartbeats (run_id, started_at, last_progress_at, status, stage)
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(run_id) DO UPDATE SET last_progress_at=excluded.last_progress_at,
+          status=excluded.status, stage=excluded.stage`).bind(
+          runId, progressAt, progressAt, status, stage,
+        ).run();
+        return json({ ok: true, runId, status, progressAt });
       }
 
       if (url.pathname === '/internal/v1/sync-run' && request.method === 'POST') {
@@ -107,7 +141,7 @@ export default {
         let body;
         try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
         if (!validTimestamp(body?.startedAt) || !['running', 'ok', 'partial', 'error'].includes(body?.status)) return json({ error: 'invalid_sync_run', required: ['startedAt', 'status'] }, 400);
-        const result = await env.db.prepare(`INSERT INTO sync_runs (started_at, finished_at, status, records_read, records_created, records_updated, errors) VALUES (?, ?, ?, ?, ?, ?, ?)`).bind(
+        const result = await env.db.prepare('INSERT INTO sync_runs (started_at, finished_at, status, records_read, records_created, records_updated, errors) VALUES (?, ?, ?, ?, ?, ?, ?)').bind(
           body.startedAt, validTimestamp(body.finishedAt) ? body.finishedAt : null, body.status,
           Number.isInteger(body.recordsRead) ? body.recordsRead : 0,
           Number.isInteger(body.recordsCreated) ? body.recordsCreated : 0,
