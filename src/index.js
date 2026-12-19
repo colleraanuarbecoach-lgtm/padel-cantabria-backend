@@ -75,7 +75,7 @@ export default {
         if (![body?.id, body?.name, body?.url].every(v => typeof v === 'string' && v.trim()) || !validTimestamp(body?.updatedAt)) {
           return json({ error: 'required_fields', required: ['id', 'name', 'url', 'updatedAt'] }, 400);
         }
-        await env.db.prepare(`INSERT INTO competitions (id, name, url, dates, competition_type, season, is_historical, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, dates=excluded.dates, competition_type=excluded.competition_type, season=excluded.season, is_historical=excluded.is_historical, updated_at=excluded.updated_at WHERE excluded.updated_at >= competitions.updated_at`).bind(
+        await env.db.prepare(`INSERT INTO competitions (id, name, url, dates, competition_type, season, is_historical, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, url=excluded.url, dates=excluded.dates, competition_type=excluded.competition_type, season=excluded.season, is_historical=excluded.is_historical, updated_at=excluded.updated_at WHERE competitions.name IS NOT excluded.name OR competitions.url IS NOT excluded.url OR competitions.dates IS NOT excluded.dates OR competitions.competition_type IS NOT excluded.competition_type OR competitions.season IS NOT excluded.season OR competitions.is_historical IS NOT excluded.is_historical`).bind(
           body.id.trim(), body.name.trim(), body.url.trim(), String(body.dates || ''), String(body.competitionType || 'senior'), String(body.season || ''), body.isHistorical ? 1 : 0, body.updatedAt,
         ).run();
         return json({ ok: true, stored: true, id: body.id });
@@ -91,9 +91,9 @@ export default {
         if (!dataKey || payload === undefined || !validTimestamp(sourceUpdatedAt)) return json({ error: 'required_fields', required: ['dataKey (or key)', 'payload', 'sourceUpdatedAt'] }, 400);
         const serialized = JSON.stringify(payload);
         if (serialized.length > 900000) return json({ error: 'payload_too_large' }, 413);
-        const previous = await env.db.prepare('SELECT payload, source_updated_at FROM current_data WHERE data_type = ? AND data_key = ?').bind(dataType, dataKey).first();
+        const previous = await env.db.prepare('SELECT payload, competition_id, source_updated_at FROM current_data WHERE data_type = ? AND data_key = ?').bind(dataType, dataKey).first();
         if (previous && Date.parse(previous.source_updated_at) > Date.parse(sourceUpdatedAt)) return json({ ok: true, ignored: true, reason: 'older_version', currentSourceUpdatedAt: previous.source_updated_at });
-        if (previous && previous.payload === serialized && previous.source_updated_at === sourceUpdatedAt) return json({ ok: true, unchanged: true, dataType, dataKey });
+        if (previous && previous.payload === serialized && previous.competition_id === competitionId) return json({ ok: true, unchanged: true, dataType, dataKey });
         const now = new Date().toISOString();
         await env.db.batch([
           env.db.prepare('INSERT INTO data_history (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?)').bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
