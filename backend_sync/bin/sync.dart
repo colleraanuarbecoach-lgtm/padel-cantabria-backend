@@ -67,6 +67,30 @@ String _claveFicha(String url, String equipoLocal, String equipoVisitante) {
 }
 
 
+
+Future<void> _post({
+  required Uri uri,
+  required String apiKey,
+  required Map<String, dynamic> body,
+}) async {
+  final response = await http.post(
+    uri,
+    headers: {
+      HttpHeaders.contentTypeHeader: 'application/json',
+      HttpHeaders.authorizationHeader: 'Bearer $apiKey',
+      HttpHeaders.userAgentHeader: _userAgent,
+    },
+    body: jsonEncode(body),
+  ).timeout(const Duration(seconds: 45));
+  if (response.statusCode < 200 || response.statusCode >= 300) {
+    throw Exception('API ${response.statusCode}: ${response.body}');
+  }
+  final decoded = jsonDecode(response.body);
+  if (decoded is Map && decoded['error'] != null) {
+    throw Exception('API: ${decoded['error']}');
+  }
+}
+
 Future<void> _enviarHeartbeat({
   required Uri base,
   required String apiKey,
