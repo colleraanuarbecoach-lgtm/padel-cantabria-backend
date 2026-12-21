@@ -156,3 +156,14 @@ export default {
           body.startedAt, validTimestamp(body.finishedAt) ? body.finishedAt : null, body.status,
           Number.isInteger(body.recordsRead) ? body.recordsRead : 0,
           Number.isInteger(body.recordsCreated) ? body.recordsCreated : 0,
+          Number.isInteger(body.recordsUpdated) ? body.recordsUpdated : 0,
+          typeof body.errors === 'string' ? body.errors.slice(0, 10000) : '',
+        ).run();
+        return json({ ok: true, id: result.meta?.last_row_id ?? null });
+      }
+      return json({ error: 'not_found' }, 404);
+    } catch (error) {
+      return json({ error: 'internal_error', message: String(error?.message || error) }, 500);
+    }
+  },
+};
