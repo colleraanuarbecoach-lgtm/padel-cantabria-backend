@@ -66,6 +66,39 @@ String _claveFicha(String url, String equipoLocal, String equipoVisitante) {
   return 'match|$id|${equipos[0]}|${equipos[1]}';
 }
 
+
+String _claveHistoricoJugador(String url, String genero) {
+  final uri = Uri.tryParse(url);
+  final id = (uri?.queryParameters['id'] ??
+      (uri?.pathSegments.isNotEmpty == true ? uri!.pathSegments.last : '')).trim();
+  if (id.isEmpty) {
+    throw StateError('La ficha del jugador no contiene un identificador estable: $url');
+  }
+  return 'player_history|${genero.toUpperCase().startsWith('F') ? 'F' : 'M'}|$id';
+}
+
+Map<String, dynamic> _historicoJugadorJson(DatosRankingLigaJugador d) => {
+  'posicion': d.posicion,
+  'puntos': d.puntos,
+  'variacionTemporada': d.variacionTemporada,
+  'equipoFederacion': d.equipoFederacion,
+  'historico': d.historico.map((f) => {
+    'fecha': f.fecha,
+    'jornada': f.jornada,
+    'equipoRival': f.equipoRival,
+    'pareja': f.pareja,
+    'rivales': f.rivales,
+    'resultado': f.resultado,
+    'categoria': f.categoria,
+    'gana': f.gana,
+    'resultadoValido': f.resultadoValido,
+    'setsFavor': f.setsFavor,
+    'setsContra': f.setsContra,
+    'juegosFavor': f.juegosFavor,
+    'juegosContra': f.juegosContra,
+  }).toList(),
+};
+
 Future<void> _post({
   required Uri uri,
   required String apiKey,
@@ -138,6 +171,8 @@ Future<void> main() async {
   var recordsCreated = 0;
   var recordsUpdated = 0;
   final errors = <String>[];
+  final validationItems = <String, Map<String, String>>{};
+  final playerTargets = <String, ({String nombre, String equipo, String genero})>{};
 
   try {
     // Rankings completos masculino y femenino en paralelo.
@@ -154,6 +189,9 @@ Future<void> main() async {
               nombreRanking: entry.$2,
               modalidad: 'ABSOLUTO',
             );
+            if (rows.isEmpty) {
+              throw StateError('La Federación devolvió un ranking vacío; no se valida la copia.');
+            }
             await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
               'dataType': 'ranking',
               'dataKey': 'ranking|liga|${entry.$1}',
@@ -172,6 +210,9 @@ Future<void> main() async {
             });
             recordsRead++;
             recordsUpdated++;
+            validationItems['ranking|ranking|liga|${entry.$1}'] = {
+              'dataType': 'ranking', 'dataKey': 'ranking|liga|${entry.$1}',
+            };
             stdout.writeln('OK ${entry.$2}: ${rows.length} jugadores');
           } catch (e) {
             errors.add('Ranking ${entry.$2}: $e');
@@ -235,6 +276,8 @@ Future<void> main() async {
               final key = '$id|$gender|${phase.valor}|${group.valor}';
               etapaActual = 'Procesando ${competition.nombre} / $gender / ${phase.nombre} / ${group.nombre}';
               final groupWatch = Stopwatch()..start();
+              final groupValidationKeys = <Map<String, String>>[];
+              var groupHasErrors = false;
               try {
                 final classification = await service.obtenerDatosGrupo(
                   idCompeticion: id,
@@ -248,6 +291,13 @@ Future<void> main() async {
                   fase: phase.valor,
                   grupo: group.valor,
                 );
+                if (classification.clasificacion.isEmpty ||
+                    classification.nombresEquipos.isEmpty) {
+                  throw StateError('La Federación devolvió una clasificación vacía o incompleta.');
+                }
+                if (calendar.jornadas.isEmpty && calendar.partidos.isEmpty) {
+                  throw StateError('La Federación devolvió un calendario vacío; no se valida el grupo.');
+                }
                 final observedAt = DateTime.now().toUtc().toIso8601String();
                 await _post(
                   uri: base.resolve('internal/v1/data'),
@@ -290,6 +340,10 @@ Future<void> main() async {
                 );
                 recordsRead++;
                 recordsUpdated += 2;
+                groupValidationKeys.addAll([
+                  {'dataType': 'classification', 'dataKey': key},
+                  {'dataType': 'calendar', 'dataKey': key},
+                ]);
 
                 // Plantillas y fichas: preparar todas las tareas y ejecutarlas
                 // en paralelo. FederacionService aplica un límite GLOBAL de
@@ -302,6 +356,9 @@ Future<void> main() async {
                       final roster = await service.obtenerPlantillaEquipo(
                         idCompeticion: id, grupo: group.valor, nombreEquipo: teamName,
                       );
+                      if (roster.isEmpty) {
+                        throw StateError('La Federación devolvió una plantilla vacía.');
+                      }
                       final rosterKey = 'roster|$id|${group.valor}|${_normalizarClave(teamName)}';
                       await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
                         'dataType': 'roster', 'dataKey': rosterKey, 'competitionId': id,
@@ -312,7 +369,17 @@ Future<void> main() async {
                       });
                       recordsRead++;
                       recordsUpdated++;
+                      groupValidationKeys.add({'dataType': 'roster', 'dataKey': rosterKey});
+                      for (final jugador in roster) {
+                        final nombre = jugador.nombreVisible.trim();
+                        if (nombre.isEmpty) continue;
+                        final targetKey = '$gender|${_normalizarClave(teamName)}|${_normalizarClave(nombre)}';
+                        playerTargets.putIfAbsent(targetKey, () => (
+                          nombre: nombre, equipo: teamName, genero: gender,
+                        ));
+                      }
                     } catch (e) {
+                      groupHasErrors = true;
                       errors.add('Plantilla $key/$teamName: $e');
                     }
                   }());
@@ -340,6 +407,7 @@ Future<void> main() async {
                       final coincide = (localObtenido == localEsperado && visitanteObtenido == visitanteEsperado) ||
                           (localObtenido == visitanteEsperado && visitanteObtenido == localEsperado);
                       if (!coincide) {
+                        groupHasErrors = true;
                         errors.add('Ficha descartada por equipos distintos: $urlFicha (${ficha.local} / ${ficha.visitante})');
                         return;
                       }
@@ -361,13 +429,23 @@ Future<void> main() async {
                       });
                       recordsRead++;
                       recordsUpdated++;
+                      groupValidationKeys.add({
+                        'dataType': 'match',
+                        'dataKey': _claveFicha(urlFicha, entrada.local, entrada.visitante),
+                      });
                     } catch (e) {
+                      groupHasErrors = true;
                       errors.add('Ficha partido $urlFicha: $e');
                     }
                   }());
                 }
 
                 await Future.wait(tareasDatos);
+                if (!groupHasErrors) {
+                  for (final item in groupValidationKeys) {
+                    validationItems['${item['dataType']}|${item['dataKey']}'] = item;
+                  }
+                }
                 groupWatch.stop();
                 stdout.writeln('OK ${competition.nombre} $gender ${phase.nombre} ${group.nombre}: ${classification.clasificacion.length} equipos, ${calendar.partidos.length} partidos, ${classification.nombresEquipos.length} plantillas y ${partidosConFicha.length} fichas; procesado en ${groupWatch.elapsed.inSeconds}s');
                 if (runId != null && runId.isNotEmpty) {
@@ -388,6 +466,59 @@ Future<void> main() async {
           errors.add('${competition.nombre}/$gender: $e');
           stderr.writeln('ERROR ${competition.nombre}/$gender: $e');
         }
+      }
+    }
+
+    // Históricos individuales: solo jugadores que aparecen en plantillas
+    // actuales. La identificación por nombre/equipo la resuelve el método
+    // existente, que rechaza duplicados ambiguos en lugar de asignar otra ficha.
+    final targets = playerTargets.values.toList();
+    for (var offset = 0; offset < targets.length; offset += 9) {
+      final batch = targets.skip(offset).take(9).toList();
+      await Future.wait(batch.map((target) async {
+        try {
+          final datos = await service.obtenerDatosRankingLigaJugador(
+            nombreCompleto: target.nombre,
+            equipo: target.equipo,
+            genero: target.genero,
+          );
+          if (datos == null || datos.urlFicha.isEmpty || datos.historico.isEmpty) {
+            throw StateError('No se pudo obtener una ficha de Liga completa y verificable.');
+          }
+          if (_normalizarClave(datos.equipoFederacion) != _normalizarClave(target.equipo)) {
+            throw StateError('El equipo de la ficha (${datos.equipoFederacion}) no coincide con ${target.equipo}.');
+          }
+          final dataKey = _claveHistoricoJugador(datos.urlFicha, target.genero);
+          await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+            'dataType': 'player_history',
+            'dataKey': dataKey,
+            'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+            'payload': _historicoJugadorJson(datos),
+          });
+          recordsRead++;
+          recordsUpdated++;
+          validationItems['player_history|$dataKey'] = {
+            'dataType': 'player_history', 'dataKey': dataKey,
+          };
+        } catch (e) {
+          errors.add('Histórico ${target.nombre} (${target.equipo}): $e');
+        }
+      }));
+    }
+
+    // Una sola llamada agrupada renueva validated_at únicamente para los
+    // registros comprobados por completo durante esta ejecución.
+    final validaciones = validationItems.values.toList();
+    for (var offset = 0; offset < validaciones.length; offset += 500) {
+      final batch = validaciones.skip(offset).take(500).toList();
+      try {
+        await _post(
+          uri: base.resolve('internal/v1/validate'),
+          apiKey: apiKey,
+          body: {'items': batch},
+        );
+      } catch (e) {
+        errors.add('No se pudo renovar validated_at para un lote de ${batch.length} registros: $e');
       }
     }
 
