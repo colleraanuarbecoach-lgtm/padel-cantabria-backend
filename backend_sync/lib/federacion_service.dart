@@ -315,6 +315,28 @@ class FederacionService {
   static final _FederationRequestLimiter _limiterFederacion =
       _FederationRequestLimiter(9);
 
+  // Comparte la descarga del mismo histórico cuando un jugador aparece en
+  // varios grupos o cuando hay homónimos que requieren comprobar el equipo.
+  final Map<String, Future<({
+    int variacion,
+    String equipo,
+    int filas,
+    List<FilaHistoricoLigaJugador> historico,
+  })>> _historicosLigaEnCurso = {};
+
+  Future<({
+    int variacion,
+    String equipo,
+    int filas,
+    List<FilaHistoricoLigaJugador> historico,
+  })> _leerHistorialLigaJugadorCompartido(String url) {
+    final clave = url.trim();
+    return _historicosLigaEnCurso.putIfAbsent(
+      clave,
+      () => _leerHistorialLigaJugador(clave),
+    );
+  }
+
   // Evita duplicar consultas simultáneas para la misma licencia o jugador.
   static final Map<String, Future<CategoriaJugadorFederativa?>> _categoriasEnCurso = {};
 
@@ -486,29 +508,16 @@ class FederacionService {
   /// Recupera posición, puntos actuales y variación acumulada de la temporada
   /// desde el ranking de Liga y la ficha individual enlazada en su nombre.
   Future<DatosRankingLigaJugador?> obtenerDatosRankingLigaJugador({
+    required List<FilaRankingJugador> ranking,
     required String nombreCompleto,
     required String equipo,
     required String genero,
   }) async {
-    final sufijo = genero.toUpperCase().startsWith('F')
-        ? 'FEMENINO'
-        : 'MASCULINO';
-    var filas = await obtenerRankingPorNombre(
-      nombreRanking: 'RANKING LIGA $sufijo',
-      modalidad: 'ABSOLUTO',
-      nombreJugador: nombreCompleto.length > 20
-          ? nombreCompleto.substring(0, 20)
-          : nombreCompleto,
-    );
-
-    // Si el filtro nominal del formulario no devuelve filas (algunas versiones
-    // del sitio no aplican el campo de texto en el POST), repetimos la consulta
-    // del ranking completo y filtramos localmente.
+    // El ranking completo se descarga una sola vez al inicio de la sincronización
+    // y se reutiliza para todos los jugadores de este género.
+    var filas = ranking;
     if (filas.isEmpty) {
-      filas = await obtenerRankingPorNombre(
-        nombreRanking: 'RANKING LIGA $sufijo',
-        modalidad: 'ABSOLUTO',
-      );
+      throw StateError('No hay ranking precargado para el género $genero.');
     }
 
     final nombreObjetivo = _normalizarNombre(nombreCompleto);
@@ -567,7 +576,7 @@ class FederacionService {
       final compatibles = <FilaRankingJugador>[];
       for (final fila in coincidencias) {
         if (fila.urlFicha.isEmpty) continue;
-        final historial = await _leerHistorialLigaJugador(fila.urlFicha);
+        final historial = await _leerHistorialLigaJugadorCompartido(fila.urlFicha);
         if (historial.equipo.isNotEmpty &&
             _normalizarNombre(historial.equipo) == equipoObjetivo) {
           compatibles.add(fila);
@@ -590,7 +599,7 @@ class FederacionService {
       );
     }
 
-    final historial = await _leerHistorialLigaJugador(seleccionada.urlFicha);
+    final historial = await _leerHistorialLigaJugadorCompartido(seleccionada.urlFicha);
     if (historial.filas == 0) {
       throw StateError(
         'La ficha de Liga de $nombreCompleto no contiene partidos de la temporada.',
