@@ -95,10 +95,24 @@ export default {
         if (previous && Date.parse(previous.source_updated_at) > Date.parse(sourceUpdatedAt)) return json({ ok: true, ignored: true, reason: 'older_version', currentSourceUpdatedAt: previous.source_updated_at });
         if (previous && previous.payload === serialized && previous.competition_id === competitionId) return json({ ok: true, unchanged: true, dataType, dataKey });
         const now = new Date().toISOString();
-        await env.db.batch([
-          env.db.prepare('INSERT INTO data_history (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?)').bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
-          env.db.prepare('INSERT INTO current_data (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(data_type, data_key) DO UPDATE SET competition_id=excluded.competition_id, payload=excluded.payload, source_updated_at=excluded.source_updated_at, stored_at=excluded.stored_at WHERE excluded.source_updated_at >= current_data.source_updated_at').bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now),
-        ]);
+        const upsertCurrent = env.db.prepare(
+          'INSERT INTO current_data (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(data_type, data_key) DO UPDATE SET competition_id=excluded.competition_id, payload=excluded.payload, source_updated_at=excluded.source_updated_at, stored_at=excluded.stored_at WHERE excluded.source_updated_at >= current_data.source_updated_at'
+        ).bind(dataType, dataKey, competitionId, serialized, sourceUpdatedAt, now);
+
+        if (previous) {
+          // Keep exactly one backup per data key: replace the older backup
+          // with the current version before updating current_data.
+          await env.db.batch([
+            env.db.prepare('DELETE FROM data_history WHERE data_type = ? AND data_key = ?')
+              .bind(dataType, dataKey),
+            env.db.prepare('INSERT INTO data_history (data_type, data_key, competition_id, payload, source_updated_at, stored_at) VALUES (?, ?, ?, ?, ?, ?)')
+              .bind(dataType, dataKey, previous.competition_id, previous.payload, previous.source_updated_at, now),
+            upsertCurrent,
+          ]);
+        } else {
+          // First insert has no previous version to back up.
+          await upsertCurrent.run();
+        }
         return json({ ok: true, stored: true, dataType, dataKey, sourceUpdatedAt });
       }
 
