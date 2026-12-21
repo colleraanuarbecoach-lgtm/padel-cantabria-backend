@@ -172,7 +172,7 @@ Future<void> main() async {
   var recordsUpdated = 0;
   final errors = <String>[];
   final validationItems = <String, Map<String, String>>{};
-  final playerTargets = <String, ({String nombre, String equipo, String genero})>{};
+  final rankingsPorGenero = <String, List<FilaRankingJugador>>{};
 
   try {
     // Rankings completos masculino y femenino en paralelo.
@@ -192,6 +192,7 @@ Future<void> main() async {
             if (rows.isEmpty) {
               throw StateError('La Federación devolvió un ranking vacío; no se valida la copia.');
             }
+            rankingsPorGenero[entry.$1] = rows;
             await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
               'dataType': 'ranking',
               'dataKey': 'ranking|liga|${entry.$1}',
@@ -254,6 +255,11 @@ Future<void> main() async {
         try {
           final phases = await service.obtenerFases(idCompeticion: id, genero: gender);
           for (final phase in phases) {
+            // La unidad de trabajo de históricos es la fase/categoría completa:
+            // primero se terminan todos sus grupos, plantillas y fichas; después
+            // se descargan sus históricos antes de pasar a la siguiente categoría.
+            final playerTargets = <String, ({String nombre, String equipo, String genero})>{};
+            final phaseWatch = Stopwatch()..start();
             List<GrupoCompeticion> groups;
             try {
               groups = await service.obtenerGrupos(
@@ -461,49 +467,73 @@ Future<void> main() async {
               }
               }));
             }
+
+            // Históricos de esta categoría/fase. Se usa el ranking precargado
+            // y el servicio comparte peticiones de una misma URL para no
+            // descargar dos veces fichas repetidas o candidatas homónimas.
+            etapaActual = 'Históricos ${competition.nombre} / $gender / ${phase.nombre}';
+            if (runId != null && runId.isNotEmpty) {
+              try {
+                await _enviarHeartbeat(
+                  base: base, apiKey: apiKey, runId: runId,
+                  stage: 'Históricos: ${competition.nombre} / $gender / ${phase.nombre} (${playerTargets.length} jugadores)',
+                );
+              } catch (_) {}
+            }
+            final targets = playerTargets.values.toList();
+            var historicosCorrectos = 0;
+            for (var offset = 0; offset < targets.length; offset += 9) {
+              final batch = targets.skip(offset).take(9).toList();
+              await Future.wait(batch.map((target) async {
+                try {
+                  final ranking = rankingsPorGenero[target.genero] ?? const <FilaRankingJugador>[];
+                  final datos = await service.obtenerDatosRankingLigaJugador(
+                    ranking: ranking,
+                    nombreCompleto: target.nombre,
+                    equipo: target.equipo,
+                    genero: target.genero,
+                  );
+                  if (datos == null || datos.urlFicha.isEmpty || datos.historico.isEmpty) {
+                    throw StateError('No se pudo obtener una ficha de Liga completa y verificable.');
+                  }
+                  if (_normalizarClave(datos.equipoFederacion) != _normalizarClave(target.equipo)) {
+                    throw StateError('El equipo de la ficha (${datos.equipoFederacion}) no coincide con ${target.equipo}.');
+                  }
+                  final dataKey = _claveHistoricoJugador(datos.urlFicha, target.genero);
+                  await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
+                    'dataType': 'player_history',
+                    'dataKey': dataKey,
+                    'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
+                    'payload': _historicoJugadorJson(datos),
+                  });
+                  recordsRead++;
+                  recordsUpdated++;
+                  historicosCorrectos++;
+                  validationItems['player_history|$dataKey'] = {
+                    'dataType': 'player_history', 'dataKey': dataKey,
+                  };
+                } catch (e) {
+                  errors.add('Histórico ${target.nombre} (${target.equipo}): $e');
+                  stderr.writeln('ERROR histórico ${target.nombre} (${target.equipo}): $e');
+                }
+              }));
+              if (runId != null && runId.isNotEmpty) {
+                try {
+                  await _enviarHeartbeat(
+                    base: base, apiKey: apiKey, runId: runId,
+                    stage: 'Históricos ${competition.nombre} / $gender / ${phase.nombre}: ${(offset + batch.length < targets.length ? offset + batch.length : targets.length)}/${targets.length}',
+                  );
+                } catch (_) {}
+              }
+            }
+            phaseWatch.stop();
+            stdout.writeln('CATEGORÍA COMPLETADA ${competition.nombre} $gender ${phase.nombre}: ${groups.length} grupos, ${targets.length} jugadores, $historicosCorrectos históricos guardados; ${phaseWatch.elapsed.inMinutes}m ${phaseWatch.elapsed.inSeconds % 60}s');
           }
         } catch (e) {
           errors.add('${competition.nombre}/$gender: $e');
           stderr.writeln('ERROR ${competition.nombre}/$gender: $e');
         }
       }
-    }
-
-    // Históricos individuales: solo jugadores que aparecen en plantillas
-    // actuales. La identificación por nombre/equipo la resuelve el método
-    // existente, que rechaza duplicados ambiguos en lugar de asignar otra ficha.
-    final targets = playerTargets.values.toList();
-    for (var offset = 0; offset < targets.length; offset += 9) {
-      final batch = targets.skip(offset).take(9).toList();
-      await Future.wait(batch.map((target) async {
-        try {
-          final datos = await service.obtenerDatosRankingLigaJugador(
-            nombreCompleto: target.nombre,
-            equipo: target.equipo,
-            genero: target.genero,
-          );
-          if (datos == null || datos.urlFicha.isEmpty || datos.historico.isEmpty) {
-            throw StateError('No se pudo obtener una ficha de Liga completa y verificable.');
-          }
-          if (_normalizarClave(datos.equipoFederacion) != _normalizarClave(target.equipo)) {
-            throw StateError('El equipo de la ficha (${datos.equipoFederacion}) no coincide con ${target.equipo}.');
-          }
-          final dataKey = _claveHistoricoJugador(datos.urlFicha, target.genero);
-          await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-            'dataType': 'player_history',
-            'dataKey': dataKey,
-            'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
-            'payload': _historicoJugadorJson(datos),
-          });
-          recordsRead++;
-          recordsUpdated++;
-          validationItems['player_history|$dataKey'] = {
-            'dataType': 'player_history', 'dataKey': dataKey,
-          };
-        } catch (e) {
-          errors.add('Histórico ${target.nombre} (${target.equipo}): $e');
-        }
-      }));
     }
 
     // Una sola llamada agrupada renueva validated_at únicamente para los
