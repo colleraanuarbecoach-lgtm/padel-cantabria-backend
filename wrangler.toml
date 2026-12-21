@@ -17,6 +17,10 @@ GITHUB_BRANCH = "main"
 [triggers]
 crons = ["0 * * * *"]
 
+[observability]
+enabled = true
+
 [observability.logs]
-enabled = false
+enabled = true
 invocation_logs = true
+persist = true
