@@ -67,61 +67,6 @@ String _claveFicha(String url, String equipoLocal, String equipoVisitante) {
 }
 
 
-String _claveHistoricoJugador(String url, String genero) {
-  final uri = Uri.tryParse(url);
-  final id = (uri?.queryParameters['id'] ??
-      (uri?.pathSegments.isNotEmpty == true ? uri!.pathSegments.last : '')).trim();
-  if (id.isEmpty) {
-    throw StateError('La ficha del jugador no contiene un identificador estable: $url');
-  }
-  return 'player_history|${genero.toUpperCase().startsWith('F') ? 'F' : 'M'}|$id';
-}
-
-Map<String, dynamic> _historicoJugadorJson(DatosRankingLigaJugador d) => {
-  'posicion': d.posicion,
-  'puntos': d.puntos,
-  'variacionTemporada': d.variacionTemporada,
-  'equipoFederacion': d.equipoFederacion,
-  'historico': d.historico.map((f) => {
-    'fecha': f.fecha,
-    'jornada': f.jornada,
-    'equipoRival': f.equipoRival,
-    'pareja': f.pareja,
-    'rivales': f.rivales,
-    'resultado': f.resultado,
-    'categoria': f.categoria,
-    'gana': f.gana,
-    'resultadoValido': f.resultadoValido,
-    'setsFavor': f.setsFavor,
-    'setsContra': f.setsContra,
-    'juegosFavor': f.juegosFavor,
-    'juegosContra': f.juegosContra,
-  }).toList(),
-};
-
-Future<void> _post({
-  required Uri uri,
-  required String apiKey,
-  required Map<String, dynamic> body,
-}) async {
-  final response = await http.post(
-    uri,
-    headers: {
-      HttpHeaders.contentTypeHeader: 'application/json',
-      HttpHeaders.authorizationHeader: 'Bearer $apiKey',
-      HttpHeaders.userAgentHeader: _userAgent,
-    },
-    body: jsonEncode(body),
-  ).timeout(const Duration(seconds: 45));
-  if (response.statusCode < 200 || response.statusCode >= 300) {
-    throw Exception('API ${response.statusCode}: ${response.body}');
-  }
-  final decoded = jsonDecode(response.body);
-  if (decoded is Map && decoded['error'] != null) {
-    throw Exception('API: ${decoded['error']}');
-  }
-}
-
 Future<void> _enviarHeartbeat({
   required Uri base,
   required String apiKey,
@@ -172,7 +117,6 @@ Future<void> main() async {
   var recordsUpdated = 0;
   final errors = <String>[];
   final validationItems = <String, Map<String, String>>{};
-  final rankingsPorGenero = <String, List<FilaRankingJugador>>{};
 
   try {
     // Rankings completos masculino y femenino en paralelo.
@@ -192,7 +136,6 @@ Future<void> main() async {
             if (rows.isEmpty) {
               throw StateError('La Federación devolvió un ranking vacío; no se valida la copia.');
             }
-            rankingsPorGenero[entry.$1] = rows;
             await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
               'dataType': 'ranking',
               'dataKey': 'ranking|liga|${entry.$1}',
@@ -255,11 +198,6 @@ Future<void> main() async {
         try {
           final phases = await service.obtenerFases(idCompeticion: id, genero: gender);
           for (final phase in phases) {
-            // La unidad de trabajo de históricos es la fase/categoría completa:
-            // primero se terminan todos sus grupos, plantillas y fichas; después
-            // se descargan sus históricos antes de pasar a la siguiente categoría.
-            final playerTargets = <String, ({String nombre, String equipo, String genero})>{};
-            final phaseWatch = Stopwatch()..start();
             List<GrupoCompeticion> groups;
             try {
               groups = await service.obtenerGrupos(
@@ -376,14 +314,6 @@ Future<void> main() async {
                       recordsRead++;
                       recordsUpdated++;
                       groupValidationKeys.add({'dataType': 'roster', 'dataKey': rosterKey});
-                      for (final jugador in roster) {
-                        final nombre = jugador.nombreVisible.trim();
-                        if (nombre.isEmpty) continue;
-                        final targetKey = '$gender|${_normalizarClave(teamName)}|${_normalizarClave(nombre)}';
-                        playerTargets.putIfAbsent(targetKey, () => (
-                          nombre: nombre, equipo: teamName, genero: gender,
-                        ));
-                      }
                     } catch (e) {
                       groupHasErrors = true;
                       errors.add('Plantilla $key/$teamName: $e');
@@ -468,66 +398,13 @@ Future<void> main() async {
               }));
             }
 
-            // Históricos de esta categoría/fase. Se usa el ranking precargado
-            // y el servicio comparte peticiones de una misma URL para no
-            // descargar dos veces fichas repetidas o candidatas homónimas.
-            etapaActual = 'Históricos ${competition.nombre} / $gender / ${phase.nombre}';
-            if (runId != null && runId.isNotEmpty) {
-              try {
-                await _enviarHeartbeat(
-                  base: base, apiKey: apiKey, runId: runId,
-                  stage: 'Históricos: ${competition.nombre} / $gender / ${phase.nombre} (${playerTargets.length} jugadores)',
-                );
-              } catch (_) {}
-            }
-            final targets = playerTargets.values.toList();
-            var historicosCorrectos = 0;
-            for (var offset = 0; offset < targets.length; offset += 9) {
-              final batch = targets.skip(offset).take(9).toList();
-              await Future.wait(batch.map((target) async {
-                try {
-                  final ranking = rankingsPorGenero[target.genero] ?? const <FilaRankingJugador>[];
-                  final datos = await service.obtenerDatosRankingLigaJugador(
-                    ranking: ranking,
-                    nombreCompleto: target.nombre,
-                    equipo: target.equipo,
-                    genero: target.genero,
-                  );
-                  if (datos == null || datos.urlFicha.isEmpty || datos.historico.isEmpty) {
-                    throw StateError('No se pudo obtener una ficha de Liga completa y verificable.');
-                  }
-                  if (_normalizarClave(datos.equipoFederacion) != _normalizarClave(target.equipo)) {
-                    throw StateError('El equipo de la ficha (${datos.equipoFederacion}) no coincide con ${target.equipo}.');
-                  }
-                  final dataKey = _claveHistoricoJugador(datos.urlFicha, target.genero);
-                  await _post(uri: base.resolve('internal/v1/data'), apiKey: apiKey, body: {
-                    'dataType': 'player_history',
-                    'dataKey': dataKey,
-                    'sourceUpdatedAt': DateTime.now().toUtc().toIso8601String(),
-                    'payload': _historicoJugadorJson(datos),
-                  });
-                  recordsRead++;
-                  recordsUpdated++;
-                  historicosCorrectos++;
-                  validationItems['player_history|$dataKey'] = {
-                    'dataType': 'player_history', 'dataKey': dataKey,
-                  };
-                } catch (e) {
-                  errors.add('Histórico ${target.nombre} (${target.equipo}): $e');
-                  stderr.writeln('ERROR histórico ${target.nombre} (${target.equipo}): $e');
-                }
-              }));
-              if (runId != null && runId.isNotEmpty) {
-                try {
-                  await _enviarHeartbeat(
-                    base: base, apiKey: apiKey, runId: runId,
-                    stage: 'Históricos ${competition.nombre} / $gender / ${phase.nombre}: ${(offset + batch.length < targets.length ? offset + batch.length : targets.length)}/${targets.length}',
-                  );
-                } catch (_) {}
-              }
-            }
-            phaseWatch.stop();
-            stdout.writeln('CATEGORÍA COMPLETADA ${competition.nombre} $gender ${phase.nombre}: ${groups.length} grupos, ${targets.length} jugadores, $historicosCorrectos históricos guardados; ${phaseWatch.elapsed.inMinutes}m ${phaseWatch.elapsed.inSeconds % 60}s');
+            // Los históricos individuales ya no se descargan durante la
+            // sincronización general. Flutter los consulta directamente en la
+            // Federación cuando el usuario abre la ficha de un jugador.
+            stdout.writeln(
+              'CATEGORÍA COMPLETADA ${competition.nombre} $gender ${phase.nombre}: '
+              '${groups.length} grupos. Históricos individuales bajo demanda.',
+            );
           }
         } catch (e) {
           errors.add('${competition.nombre}/$gender: $e');
