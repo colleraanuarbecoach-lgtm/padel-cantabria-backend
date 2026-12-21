@@ -41,7 +41,7 @@ export default {
       }
 
       if (url.pathname === '/api/v1/keys' && request.method === 'GET') {
-        const { results = [] } = await env.db.prepare('SELECT data_type, data_key, competition_id, source_updated_at, stored_at FROM current_data ORDER BY data_type, data_key').all();
+        const { results = [] } = await env.db.prepare('SELECT data_type, data_key, competition_id, source_updated_at, stored_at, validated_at FROM current_data ORDER BY data_type, data_key').all();
         return json({ data: results });
       }
 
@@ -54,7 +54,7 @@ export default {
       if (dataMatch && request.method === 'GET') {
         const dataKey = decodeURIComponent(dataMatch[1]);
         const dataType = url.searchParams.get('type') || 'generic';
-        const row = await env.db.prepare('SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at FROM current_data WHERE data_type = ? AND data_key = ?').bind(dataType, dataKey).first();
+        const row = await env.db.prepare('SELECT data_type, data_key, competition_id, payload, source_updated_at, stored_at, validated_at FROM current_data WHERE data_type = ? AND data_key = ?').bind(dataType, dataKey).first();
         if (!row) return json({ error: 'not_found', dataType, dataKey }, 404);
         return json({ ...row, payload: parsePayload(row.payload) });
       }
@@ -102,6 +102,35 @@ export default {
         return json({ ok: true, stored: true, dataType, dataKey, sourceUpdatedAt });
       }
 
+      if (url.pathname === '/internal/v1/validate' && request.method === 'POST') {
+        if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
+        let body;
+        try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
+        const items = Array.isArray(body?.items) ? body.items : [];
+        if (items.length < 1 || items.length > 500) {
+          return json({ error: 'invalid_items', required: '1..500 items' }, 400);
+        }
+        const seen = new Set();
+        const unique = [];
+        for (const item of items) {
+          const dataType = typeof item?.dataType === 'string' ? item.dataType.trim() : '';
+          const dataKey = typeof item?.dataKey === 'string' ? item.dataKey.trim() : '';
+          const key = `${dataType}|${dataKey}`;
+          if (!dataType || !dataKey || seen.has(key)) continue;
+          seen.add(key);
+          unique.push([dataType, dataKey]);
+        }
+        if (!unique.length) return json({ error: 'no_valid_items' }, 400);
+        const validatedAt = new Date().toISOString();
+        const statements = unique.map(([dataType, dataKey]) =>
+          env.db.prepare('UPDATE current_data SET validated_at = ? WHERE data_type = ? AND data_key = ?')
+            .bind(validatedAt, dataType, dataKey)
+        );
+        const results = await env.db.batch(statements);
+        const updated = results.reduce((sum, result) => sum + Number(result.meta?.changes || 0), 0);
+        return json({ ok: true, validatedAt, requested: unique.length, updated });
+      }
+
       if (url.pathname === '/internal/v1/sync-heartbeat' && request.method === 'POST') {
         if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
         let body;
@@ -118,24 +147,6 @@ export default {
         return json({ ok: true, runId, status, progressAt });
       }
 
-      if (url.pathname === '/internal/v1/sync-heartbeat' && request.method === 'POST') {
-        if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
-        let body;
-        try { body = await request.json(); } catch { return json({ error: 'invalid_json' }, 400); }
-        const runId = String(body?.runId || '').trim();
-        const progressAt = validTimestamp(body?.progressAt) ? body.progressAt : new Date().toISOString();
-        const status = ['running', 'completed', 'error'].includes(body?.status) ? body.status : 'running';
-        const stage = typeof body?.stage === 'string' ? body.stage.slice(0, 200) : '';
-        if (!runId) return json({ error: 'required_fields', required: ['runId'] }, 400);
-        await env.db.prepare(`INSERT INTO sync_heartbeats (run_id, started_at, last_progress_at, status, stage)
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(run_id) DO UPDATE SET last_progress_at=excluded.last_progress_at,
-          status=excluded.status, stage=excluded.stage`).bind(
-          runId, progressAt, progressAt, status, stage,
-        ).run();
-        return json({ ok: true, runId, status, progressAt });
-      }
-
       if (url.pathname === '/internal/v1/sync-run' && request.method === 'POST') {
         if (!isAuthorized(request, env)) return json({ error: 'unauthorized' }, 401);
         let body;
@@ -145,14 +156,3 @@ export default {
           body.startedAt, validTimestamp(body.finishedAt) ? body.finishedAt : null, body.status,
           Number.isInteger(body.recordsRead) ? body.recordsRead : 0,
           Number.isInteger(body.recordsCreated) ? body.recordsCreated : 0,
-          Number.isInteger(body.recordsUpdated) ? body.recordsUpdated : 0,
-          typeof body.errors === 'string' ? body.errors.slice(0, 10000) : '',
-        ).run();
-        return json({ ok: true, id: result.meta?.last_row_id ?? null });
-      }
-      return json({ error: 'not_found' }, 404);
-    } catch (error) {
-      return json({ error: 'internal_error', message: String(error?.message || error) }, 500);
-    }
-  },
-};
