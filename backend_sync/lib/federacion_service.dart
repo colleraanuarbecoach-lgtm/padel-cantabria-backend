@@ -541,31 +541,9 @@ class FederacionService {
               ultimaFila.startsWith(ultimaObjetivo));
     }).toList();
 
-    // El formulario de la Federación no siempre aplica el filtro nominal.
-    // Si la búsqueda parcial no encuentra el jugador, descargamos el ranking
-    // absoluto completo y repetimos la identificación localmente.
-    if (coincidencias.isEmpty) {
-      filas = await obtenerRankingPorNombre(
-        nombreRanking: 'RANKING LIGA $sufijo',
-        modalidad: 'ABSOLUTO',
-      );
-      coincidencias = filas.where((fila) {
-        final nombreFila = _normalizarNombre(fila.nombre.replaceAll(',', ' '));
-        if (nombreFila == nombreObjetivo) return true;
-        final tokensFila = nombreFila.split(' ').where((t) => t.isNotEmpty).toList();
-        if (tokensObjetivo.length < 2 || tokensFila.length != tokensObjetivo.length) {
-          return false;
-        }
-        for (var i = 0; i < tokensFila.length - 1; i++) {
-          if (tokensFila[i] != tokensObjetivo[i]) return false;
-        }
-        final ultimaFila = tokensFila.last;
-        final ultimaObjetivo = tokensObjetivo.last;
-        return ultimaFila.length >= 2 &&
-            (ultimaObjetivo.startsWith(ultimaFila) ||
-                ultimaFila.startsWith(ultimaObjetivo));
-      }).toList();
-    }
+    // El ranking ya se ha precargado y se pasa como argumento. No se debe
+    // volver a descargar aquí: si no hay coincidencia, se registra como jugador
+    // no localizado y se continúa sin inventar ni asignar otra ficha.
     if (coincidencias.isEmpty) return null;
 
     FilaRankingJugador seleccionada;
