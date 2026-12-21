@@ -259,6 +259,9 @@ class DatosRankingLigaJugador {
   final int variacionTemporada;
   final String equipoFederacion;
   final List<FilaHistoricoLigaJugador> historico;
+  /// URL oficial de la ficha individual; permite generar la misma clave
+  /// estable que utiliza Flutter para consultar player_history en Cloudflare.
+  final String urlFicha;
 
   const DatosRankingLigaJugador({
     required this.posicion,
@@ -266,6 +269,7 @@ class DatosRankingLigaJugador {
     required this.variacionTemporada,
     this.equipoFederacion = '',
     this.historico = const [],
+    this.urlFicha = '',
   });
 }
 
@@ -599,6 +603,7 @@ class FederacionService {
       variacionTemporada: historial.variacion,
       equipoFederacion: historial.equipo,
       historico: historial.historico,
+      urlFicha: seleccionada.urlFicha,
     );
   }
 
